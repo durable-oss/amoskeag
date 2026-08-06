@@ -4,11 +4,11 @@
   # https://devenv.sh/packages/
   packages = with pkgs; [ git libyaml openssl lld llvm_18 zig ];
 
+  # Toolchain version, components, and targets all come from
+  # ./rust-toolchain.toml so the dev shell and CI resolve identically.
   languages.rust = {
     enable = true;
-    channel = "stable";
-    components = [ "rustc" "cargo" "rust-std" "clippy" "rustfmt" ];
-    targets = [ "x86_64-unknown-linux-musl" "aarch64-unknown-linux-musl" ];
+    toolchainFile = ./rust-toolchain.toml;
   };
 
   env.CARGO_HOME = "${config.devenv.root}/.devenv/cargo";

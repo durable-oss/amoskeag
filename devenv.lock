@@ -105,10 +105,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1763606317,
+        "lastModified": 1785993740,
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "a5615abaf30cfaef2e32f1ff9bd5ca94e2911371",
+        "rev": "3d1b34a12a26be073f7ae67165a6b61229ca6025",
         "type": "github"
       },
       "original": {
