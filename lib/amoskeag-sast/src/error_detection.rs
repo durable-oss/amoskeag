@@ -423,16 +423,14 @@ impl ErrorDetector {
                 }
             }
             // Check for division by zero
-            "divided_by" if args.len() >= 2 => {
-                if is_zero_literal(&args[1]) {
-                    self.errors.push(ProgrammingError {
-                        severity: ErrorSeverity::Critical,
-                        message: "Division by zero in divided_by function".to_string(),
-                        category: ErrorCategory::DivisionByZero,
-                        location: Some("divided_by function".to_string()),
-                        suggestion: Some("Use a non-zero divisor".to_string()),
-                    });
-                }
+            "divided_by" if args.len() >= 2 && is_zero_literal(&args[1]) => {
+                self.errors.push(ProgrammingError {
+                    severity: ErrorSeverity::Critical,
+                    message: "Division by zero in divided_by function".to_string(),
+                    category: ErrorCategory::DivisionByZero,
+                    location: Some("divided_by function".to_string()),
+                    suggestion: Some("Use a non-zero divisor".to_string()),
+                });
             }
             _ => {}
         }
