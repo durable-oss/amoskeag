@@ -1,21 +1,34 @@
 # Amoskeag Backend Architecture
 
-This document describes the unified backend architecture that allows Amoskeag to support multiple execution and code generation backends through a common interface.
+This document describes the backend architecture that allows Amoskeag to support
+multiple execution and code generation backends through a common interface.
 
 ## Overview
 
-Amoskeag now supports multiple backends for executing and transpiling programs:
+| Backend | Type | Availability | Dependencies | Status |
+|---------|------|--------------|--------------|--------|
+| **Interpreter** | Tree-walking evaluator | Open source | None | Stable, full language support |
+| **Rust Transpiler** | Code generation | Open source | Amoskeag stdlib crates | **Alpha** |
+| **Python Transpiler** | Code generation | Open source | Python runtime to execute output | **Alpha** |
+| **Ruby Transpiler** | Code generation | Open source | Ruby runtime to execute output | **Alpha** |
+| **JavaScript Transpiler** | Code generation | Open source | JS runtime to execute output | **Alpha** |
+| **JIT Compiler** | LLVM-based compilation | Enterprise | LLVM 18 | Not included in this repository |
 
-| Backend | Type | Performance | Dependencies | Status |
-|---------|------|-------------|--------------|--------|
-| **Interpreter** | Tree-walking evaluator | Standard | None | ✅ Complete |
-| **JIT Compiler** | LLVM-based compilation | Near-native | LLVM 18 | ✅ Numeric expressions |
-| **Python Transpiler** | Code generation | Transpiled | Python runtime | ✅ Complete |
-| **Ruby Transpiler** | Code generation | Transpiled | Ruby runtime | ✅ Complete |
+Only the interpreter *executes* Amoskeag programs in this distribution. The
+transpilers emit source code in a target language; running that code is the host
+application's job.
+
+> **The transpilers are alpha. Do not use them in critical environments.**
+>
+> Their APIs and generated output may change without notice, and they are not
+> supported for production use. The interpreter is the only backend intended for
+> workloads where correctness matters. If you are evaluating rules that make real
+> decisions — underwriting, pricing, access control — use the interpreter.
 
 ## Unified Backend Trait
 
-All backends implement the `Backend` trait, which provides a consistent interface:
+Backends implement the `Backend` trait in
+[lib/amoskeag/src/backend.rs](lib/amoskeag/src/backend.rs):
 
 ```rust
 pub trait Backend {
@@ -31,87 +44,49 @@ pub trait Backend {
 }
 ```
 
-## Integration Opportunities
+`DirectInterpreterBackend` in
+[lib/amoskeag/src/backend/interpreter.rs](lib/amoskeag/src/backend/interpreter.rs)
+is the only in-tree implementation. The transpiler crates do not implement this
+trait; they expose their own entry points instead.
 
-### 1. Shared Testing Infrastructure
+## Selecting a Backend
 
-All backends can be tested using the same test cases to ensure consistent behavior:
+### CLI
 
-```rust
-use amoskeag::backend::Backend;
-
-fn test_backend<B: Backend>(backend: &B) {
-    let expr = parse_expr("2 + 3 * 4");
-    let result = backend.compile_and_execute(&expr, &[], &HashMap::new()).unwrap();
-    // Assert result is correct across all backends
-}
-```
-
-### 2. Backend Selection via CLI
-
-Users can choose which backend to use at runtime:
+The CLI runs programs; it does not transpile them. There is no `transpile`
+subcommand.
 
 ```bash
-# Use interpreter (default)
-amoskeag eval program.amk
+# Interpreter (default)
+amoskeag eval "2 + 3 * 4"
+amoskeag run program.amos
 
-# Use JIT compiler for performance
-amoskeag eval --backend=jit program.amk
-
-# Transpile to Python
-amoskeag transpile --target=python program.amk > program.py
-
-# Transpile to Ruby
-amoskeag transpile --target=ruby program.amk > program.rb
+# Explicit backend selection
+amoskeag eval "2 + 3 * 4" --backend interpreter
+amoskeag repl --backend interpreter
 ```
 
-### 3. Performance Benchmarking
+Passing `--backend jit` without the `jit` cargo feature reports that the backend
+is an enterprise feature and exits with an error.
 
-Compare backend performance using the same workloads:
+### Transpilers (Rust API)
 
 ```rust
-use std::time::Instant;
+use amoskeag_transpiler_python::transpile_source;
 
-fn benchmark_backends(expr: &Expr) {
-    // Test interpreter
-    let start = Instant::now();
-    interpreter.compile_and_execute(expr, &[], &data).unwrap();
-    println!("Interpreter: {:?}", start.elapsed());
-
-    // Test JIT
-    let start = Instant::now();
-    jit.compile_and_execute(expr, &[], &data).unwrap();
-    println!("JIT: {:?}", start.elapsed());
-}
+let source = "if driver.age > 16 :continue else :deny end";
+let python_code = transpile_source(source, None)?;
+println!("{}", python_code);
 ```
 
-### 4. Hybrid Execution Strategy
+The Ruby and JavaScript transpilers follow the same shape in
+`amoskeag_transpiler_ruby` and `amoskeag_transpiler_javascript`. The
+`amoskeag_transpiler` crate generates Rust source that calls into
+`amoskeag-stdlib-operators` and `amoskeag-stdlib-functions`. A worked example
+lives in [bin/transpiler-example](bin/transpiler-example); run it with
+`cargo run -p transpiler-example`.
 
-Automatically select the best backend based on expression characteristics:
-
-```rust
-fn choose_backend(expr: &Expr) -> Box<dyn Backend> {
-    if is_numeric_heavy(expr) && jit.supports(expr) {
-        Box::new(JitBackend::new())
-    } else {
-        Box::new(InterpreterBackend::new())
-    }
-}
-```
-
-### 5. Cross-Backend Validation
-
-Use multiple backends to validate correctness:
-
-```rust
-fn validate_expression(expr: &Expr) -> bool {
-    let interpreter_result = interpreter.execute(expr, &data);
-    let jit_result = jit.execute(expr, &data);
-
-    // Ensure both backends produce the same result
-    interpreter_result == jit_result
-}
-```
+All four are alpha.
 
 ## Backend Capabilities
 
@@ -124,132 +99,95 @@ fn validate_expression(expr: &Expr) -> bool {
 - Safe navigation
 
 **Limitations:**
-- Slower performance for compute-heavy workloads
+- Slower for compute-heavy workloads
 - No native code generation
 
-**Use Cases:**
-- Development and debugging
-- Embedded systems
-- Simple evaluations
-- Safe, sandboxed execution
+**Use cases:** development and debugging, embedded use, sandboxed execution.
 
-### JIT Compiler (LLVM)
+### Rust / Python / Ruby / JavaScript Transpilers — Alpha
 
-**Strengths:**
-- Near-native performance
-- LLVM optimizations
-- Low-level code generation
-
-**Limitations:**
-- Requires LLVM 18 installation
-- Currently limited to numeric expressions
-- Larger binary size
-
-**Use Cases:**
-- Performance-critical applications
-- Numeric computations
-- High-throughput processing
-- Real-time systems
-
-### Python Transpiler
+**Status:** alpha. Not supported for production or otherwise critical use. Treat
+generated code as a starting point to review, not as a trusted artifact.
 
 **Strengths:**
-- Full language support
-- Python ecosystem integration
-- Readable output code
-- Type hints
+- Readable, idiomatic output
+- No Amoskeag runtime needed at execution time
+- Host-ecosystem integration
 
 **Limitations:**
-- Requires Python runtime
-- Performance depends on Python
-- Additional translation overhead
+- Alpha: APIs and generated output may change without notice
+- Agreement with interpreter semantics is not verified by an automated test suite
+- Require the target language toolchain or runtime to execute output
+- For Python, Ruby, and JavaScript, numeric semantics follow the target
+  language's number type, which is IEEE-754 double in all three — matching the
+  interpreter's `Value::Number(f64)`
 
-**Use Cases:**
-- Python integration
-- Data science workflows
-- Gradual migration
-- Debugging and inspection
+**Use cases:** experimentation, prototyping, inspecting generated logic during
+review. For anything load-bearing, run the interpreter.
 
-### Ruby Transpiler
+The Python transpiler ships a runtime helper module at
+[lib/amoskeag-transpiler-python/runtime.py](lib/amoskeag-transpiler-python/runtime.py).
 
-**Strengths:**
-- Full language support
-- Ruby ecosystem integration
-- Natural syntax mapping
-- Idiomatic Ruby output
+### JIT Compiler (LLVM) — Enterprise
 
-**Limitations:**
-- Requires Ruby runtime
-- Performance depends on Ruby
+Not included in this repository. The `amoskeag-jit` dependency is commented out
+in [bin/amoskeag-cli/Cargo.toml](bin/amoskeag-cli/Cargo.toml), and the `jit`
+cargo feature is a no-op placeholder in the open-source build. Contact support
+for access.
 
-**Use Cases:**
-- Ruby on Rails integration
-- Scripting and automation
-- Template engines
-- Legacy system integration
+## Cross-Backend Validation
+
+Because the transpilers generate code rather than executing it, validating that a
+transpiled program agrees with the interpreter requires running the generated
+output under its own runtime and comparing results. This is not automated in the
+repository today.
 
 ## Roadmap
 
 ### Short Term
 
-- [ ] Complete JIT support for all expression types
-- [ ] Add string and array support to JIT
-- [ ] Implement function call dispatch in JIT
-- [ ] Create unified test suite for all backends
-- [ ] Add CLI backend selection
+- [ ] Implement the `Backend` trait for the transpiler crates so they share one interface
+- [ ] Create a unified test suite comparing interpreter output against each transpiler's generated code
+- [ ] Add a `transpile` subcommand to the CLI
 
 ### Medium Term
 
-- [ ] Implement WASM backend
-- [ ] Add JavaScript transpiler
-- [ ] Create bytecode interpreter
-- [ ] Optimize interpreter with inline caching
-- [ ] Add ahead-of-time (AOT) compilation
+- [ ] Implement a WASM backend
+- [ ] Create a bytecode interpreter
+- [ ] Optimize the interpreter with inline caching
+- [ ] Evaluate fixed-point decimal arithmetic for the financial function set
 
 ### Long Term
 
-- [ ] GPU acceleration for array operations
-- [ ] SIMD optimizations in JIT
 - [ ] Distributed execution backend
 - [ ] Query optimization for database integration
 
-## Example: Using Multiple Backends
+## Example: Backend Registry
 
 ```rust
 use amoskeag::backend::{Backend, BackendRegistry};
 use amoskeag::backend::interpreter::DirectInterpreterBackend;
-// use amoskeag_jit::JitBackend; // When LLVM is available
-// use amoskeag_python_transpiler::PythonBackend;
-// use amoskeag_transpiler_ruby::RubyBackend;
+use std::collections::HashMap;
 
 fn main() {
     let expr = parse_expr("let x = 10 in x * x");
     let data = HashMap::new();
 
-    // Registry of available backends
     let mut registry = BackendRegistry::new();
 
-    // Interpreter (always available)
     let interpreter = DirectInterpreterBackend::new();
     registry.register(DirectInterpreterBackend::capabilities());
     let result = interpreter.compile_and_execute(&expr, &[], &data).unwrap();
     println!("Interpreter: {:?}", result);
 
-    // JIT (if LLVM is installed)
-    #[cfg(feature = "jit")]
-    {
-        let jit = JitBackend::new();
-        registry.register(JitBackend::capabilities());
-        let result = jit.compile_and_execute(&expr, &[], &data).unwrap();
-        println!("JIT: {:?}", result);
-    }
-
-    // List all available backends
     for caps in registry.list() {
         println!("{}: {}", caps.name, caps.description);
     }
 }
 ```
+
+A runnable version is in
+[examples/backend-comparison.rs](examples/backend-comparison.rs).
 
 ## Contributing
 
@@ -260,19 +198,10 @@ When adding a new backend:
 3. Add comprehensive tests
 4. Update this documentation
 5. Add example usage
-6. Benchmark against existing backends
-
-## Performance Guidelines
-
-- Use **Interpreter** for development and debugging
-- Use **JIT** for numeric computations when LLVM is available
-- Use **Transpilers** for ecosystem integration
-- Profile before optimizing - measure actual performance
-- Consider compilation overhead in total execution time
 
 ## See Also
 
 - [lib/amoskeag/src/backend.rs](lib/amoskeag/src/backend.rs) - Backend trait definition
-- [lib/amoskeag-jit/README.md](lib/amoskeag-jit/README.md) - JIT compiler documentation
-- [lib/amoskeag-python-transpiler/README.md](lib/amoskeag-python-transpiler/README.md) - Python transpiler docs
+- [lib/amoskeag-transpiler-python/README.md](lib/amoskeag-transpiler-python/README.md) - Python transpiler docs (alpha)
+- [lib/amoskeag-transpiler/README.md](lib/amoskeag-transpiler/README.md) - Rust transpiler docs (alpha)
 - [examples/backend-comparison.rs](examples/backend-comparison.rs) - Backend comparison example

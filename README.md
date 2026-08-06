@@ -25,16 +25,21 @@ Amoskeag is a Domain-Specific Language (DSL) engineered from first principles fo
 ```
 amoskeag/
 ├── lib/
-│   ├── amoskeag/                    # Main library (compiler & interpreter)
-│   ├── amoskeag-lexer/              # Lexical analysis (tokenization)
-│   ├── amoskeag-parser/             # Syntactic analysis using nom
-│   ├── amoskeag-stdlib-operators/   # Standard library operators
-│   ├── amoskeag-stdlib-functions/   # Standard library functions
-│   └── amoskeag-jit/                # JIT compiler using LLVM
+│   ├── amoskeag/                      # Main library (compiler & interpreter)
+│   ├── amoskeag-lexer/                # Lexical analysis (tokenization)
+│   ├── amoskeag-parser/               # Syntactic analysis using nom
+│   ├── amoskeag-stdlib-operators/     # Standard library operators
+│   ├── amoskeag-stdlib-functions/     # Standard library functions
+│   ├── amoskeag-sast/                 # Static analysis (range, data flow, constraints)
+│   ├── amoskeag-transpiler/           # Rust code generation (alpha)
+│   ├── amoskeag-transpiler-python/    # Python code generation (alpha)
+│   ├── amoskeag-transpiler-ruby/      # Ruby code generation (alpha)
+│   └── amoskeag-transpiler-javascript/# JavaScript code generation (alpha)
 ├── bin/
-│   └── amoskeag-cli/                # Command-line interface
-├── Cargo.toml                       # Workspace configuration
-└── README.md                        # This file
+│   ├── amoskeag-cli/                  # Command-line interface
+│   └── transpiler-example/            # Transpiler usage example
+├── Cargo.toml                         # Workspace configuration
+└── README.md                          # This file
 ```
 
 ## Building
@@ -64,22 +69,37 @@ cargo test
 cargo zigbuild --target x86_64-unknown-linux-gnu
 ```
 
-### Building with JIT Support
+The workspace builds with no external toolchain beyond Rust. There is no LLVM
+dependency in the open-source distribution.
 
-The `amoskeag-jit` crate requires LLVM 18 with development headers:
+### Execution Backends
+
+The open-source distribution ships one execution backend: the tree-walking
+interpreter, which supports the full language. It is the default and requires no
+configuration.
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get install llvm-18-dev
-
-# macOS
-brew install llvm@18
-
-# Build with JIT support
-cargo build -p amoskeag-jit
+amoskeag eval "2 + 3 * 4"
+amoskeag eval "2 + 3 * 4" --backend interpreter   # same thing, explicit
 ```
 
-See [lib/amoskeag-jit/README.md](lib/amoskeag-jit/README.md) for detailed JIT compiler documentation.
+An LLVM-based JIT backend exists as an enterprise feature and is not part of this
+repository. The CLI recognizes `--backend jit` and reports that it is unavailable
+unless the crate is built with the `jit` cargo feature against the enterprise
+`amoskeag-jit` crate. See [BACKENDS.md](./BACKENDS.md).
+
+### Transpilers (Alpha)
+
+The Rust, Python, Ruby, and JavaScript transpilers are library crates. They
+generate source code rather than executing it, and are used through the Rust API
+— the CLI has no `transpile` command.
+
+> **Alpha. Do not use in critical environments.** APIs and generated output may
+> change without notice, and the transpilers are not supported for production
+> use. Use the interpreter for anything load-bearing.
+
+See [BACKENDS.md](./BACKENDS.md) and
+[bin/transpiler-example](bin/transpiler-example).
 
 ## Language Syntax
 
@@ -149,10 +169,29 @@ revenue | round(2)
 
 `if`, `else`, `end`, `let`, `in`, `true`, `false`, `nil`, `and`, `or`, `not`
 
-## License
-
-MIT OR Apache-2.0
-
 ## Documentation
 
-See [AMOSKEAG.md](./AMOSKEAG.md) for the complete formal specification.
+- [BACKENDS.md](./BACKENDS.md) — execution backends and transpilers
+- [examples/](./examples) — 25 worked examples, from hello-world to loan calculators
+- [lib/amoskeag-sast/README.md](./lib/amoskeag-sast/README.md) — static analysis
+
+There is no formal language specification yet. The interpreter in
+[lib/amoskeag/src/backend/interpreter.rs](./lib/amoskeag/src/backend/interpreter.rs)
+is the reference for language semantics.
+
+## License
+
+Licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](./LICENSE-APACHE) or
+  http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](./LICENSE-MIT) or
+  http://opensource.org/licenses/MIT)
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.

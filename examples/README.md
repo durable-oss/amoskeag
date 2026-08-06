@@ -244,9 +244,10 @@ let result = evaluate(&compiled, &data)?;
 ## Additional Resources
 
 - [Main README](../README.md) - Project overview
-- [AMOSKEAG.md](../AMOSKEAG.md) - Complete formal specification
+- [BACKENDS.md](../BACKENDS.md) - Execution backends and transpilers
 - [Lexer](../lib/amoskeag-lexer/) - Tokenization implementation
 - [Parser](../lib/amoskeag-parser/) - Syntax analysis implementation
+- [Interpreter](../lib/amoskeag/src/backend/interpreter.rs) - Reference for language semantics
 
 ## Contributing
 

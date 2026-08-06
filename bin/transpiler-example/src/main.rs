@@ -1,6 +1,6 @@
 //! Example: Transpiling Amoskeag to Python
 //!
-//! This example demonstrates how to use the amoskeag-python-transpiler
+//! This example demonstrates how to use the amoskeag-transpiler-python
 //! to convert Amoskeag code into executable Python code.
 
 use amoskeag_transpiler_python::{transpile_source, TranspileConfig};

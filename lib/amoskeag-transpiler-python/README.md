@@ -2,9 +2,16 @@
 
 A transpiler that converts [Amoskeag](https://github.com/durable-oss/amoskeag) code into executable Python code.
 
+> **Alpha — do not use in critical environments.**
+>
+> This crate is not supported for production use. Its API and generated output
+> may change without notice, and agreement with the Amoskeag interpreter's
+> semantics is not verified by an automated test suite. For workloads where
+> correctness matters, evaluate programs with the interpreter instead.
+
 ## Overview
 
-The `amoskeag-python-transpiler` crate provides functionality to transpile Amoskeag programs (a purely functional, statically-validated evaluation language) into Python code that can be executed in standard Python environments.
+The `amoskeag-transpiler-python` crate provides functionality to transpile Amoskeag programs (a purely functional, statically-validated evaluation language) into Python code that can be executed in standard Python environments.
 
 ## Features
 
@@ -34,7 +41,7 @@ The `amoskeag-python-transpiler` crate provides functionality to transpile Amosk
 ### Basic Example
 
 ```rust
-use amoskeag_python_transpiler::transpile_source;
+use amoskeag_transpiler_python::transpile_source;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let amoskeag_code = r#"
@@ -55,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Custom Configuration
 
 ```rust
-use amoskeag_python_transpiler::{transpile_source, TranspileConfig};
+use amoskeag_transpiler_python::{transpile_source, TranspileConfig};
 
 let config = TranspileConfig {
     indent: "  ".to_string(),          // Use 2 spaces
@@ -103,7 +110,7 @@ print(result)  # Output: ":continue"
 
 For projects that need to integrate multiple transpiled Amoskeag programs, you can use the standalone `runtime.py` module:
 
-1. Copy `runtime.py` from `lib/amoskeag-python-transpiler/runtime.py` to your Python project
+1. Copy `runtime.py` from `lib/amoskeag-transpiler-python/runtime.py` to your Python project
 2. Import the helper functions in your code:
 
 ```python
@@ -166,14 +173,19 @@ This will:
 
 ## Use Cases
 
-- **Integration**: Run Amoskeag business rules in Python-based systems
-- **Performance**: Pre-compile rules for faster execution
-- **Deployment**: Create standalone Python scripts from Amoskeag programs
+- **Integration**: Prototype Amoskeag business rules inside Python-based systems
+- **Inspection**: Read generated logic during rule review
 - **Testing**: Generate Python code for testing Amoskeag logic
-- **Migration**: Gradually migrate from Amoskeag to Python
+- **Migration**: Explore a gradual move from Amoskeag to Python
+
+Because this crate is alpha, none of these are supported for critical
+environments. Use the interpreter for anything load-bearing.
 
 ## Limitations
 
+- **Alpha**: the API and generated output may change without notice, and
+  agreement with the interpreter's semantics is not verified by an automated
+  test suite
 - Pipe expressions are transformed by the parser before transpilation
 - Custom functions defined at runtime are not supported (only standard library)
 - Symbol validation happens at Amoskeag compile-time, not Python runtime

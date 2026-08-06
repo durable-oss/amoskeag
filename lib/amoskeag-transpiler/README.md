@@ -2,6 +2,12 @@
 
 A transpiler that converts Amoskeag AST to Rust source code.
 
+> **Alpha — do not use in critical environments.**
+>
+> This crate is not supported for production use. Its API and generated output
+> may change without notice. For workloads where correctness matters, evaluate
+> programs with the interpreter instead.
+
 ## Overview
 
 The `amoskeag-transpiler` crate provides functionality to transpile Amoskeag expressions into equivalent Rust code. The generated code uses the `amoskeag-stdlib-operators` and `amoskeag-stdlib-functions` libraries to maintain semantic equivalence with the interpreted version.

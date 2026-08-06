@@ -4,11 +4,17 @@ This directory contains examples of using the Amoskeag to Python transpiler.
 
 ## Overview
 
-The `amoskeag-python-transpiler` crate allows you to convert Amoskeag programs into executable Python code. This is useful for:
+> **Alpha — do not use in critical environments.**
+>
+> The transpiler is not supported for production use. Its API and generated
+> output may change without notice. Use the interpreter for anything
+> load-bearing. These examples are for experimentation and review.
 
-- **Integration**: Running Amoskeag logic in Python-based systems
-- **Performance**: Pre-compiling rules for faster execution
-- **Deployment**: Creating standalone Python scripts from Amoskeag programs
+The `amoskeag-transpiler-python` crate allows you to convert Amoskeag programs into executable Python code. This is useful for:
+
+- **Integration**: Prototyping Amoskeag logic inside Python-based systems
+- **Inspection**: Reading generated logic during rule review
+- **Experimentation**: Exploring how Amoskeag constructs map onto Python
 
 ## Example: Business Rule Transpilation
 
@@ -35,7 +41,7 @@ This will generate a Python file that can be executed standalone.
 ## Example: Using the Transpiler Programmatically
 
 ```rust
-use amoskeag_python_transpiler::{transpile_source, TranspileConfig};
+use amoskeag_transpiler_python::{transpile_source, TranspileConfig};
 
 fn main() {
     let amoskeag_code = r#"
@@ -72,7 +78,7 @@ print(result)  # Output: ":continue"
 ### Custom Configuration
 
 ```rust
-use amoskeag_python_transpiler::TranspileConfig;
+use amoskeag_transpiler_python::TranspileConfig;
 
 let config = TranspileConfig {
     indent: "  ".to_string(),  // Use 2 spaces
@@ -94,4 +100,4 @@ from amoskeag_runtime import get_nested, is_truthy
 # Your transpiled code here...
 ```
 
-Copy `runtime.py` from the `amoskeag-python-transpiler` crate to your Python project.
+Copy `runtime.py` from the `amoskeag-transpiler-python` crate to your Python project.
