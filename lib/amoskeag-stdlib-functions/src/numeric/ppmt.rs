@@ -2,7 +2,7 @@
 
 use super::ipmt::ipmt;
 use super::pmt::pmt;
-use crate::{FunctionError, Value};
+use crate::{numeric_arg, FunctionError, Value};
 
 /// Calculate the principal payment for a given period
 /// ppmt(rate: Number, per: Number, nper: Number, pv: Number, type_: Number) -> Number
@@ -19,66 +19,32 @@ pub fn ppmt(
     pv: &Value,
     type_: &Value,
 ) -> Result<Value, FunctionError> {
-    match (rate, per, nper, pv, type_) {
-        (
-            Value::Number(_),
-            Value::Number(p),
-            Value::Number(n),
-            Value::Number(_),
-            Value::Number(t),
-        ) => {
-            if *p < 1.0 || *p > *n {
-                return Err(FunctionError::ArgumentError {
-                    message: format!("per must be between 1 and {}", *n),
-                });
-            }
+    let (_, kind_r) = numeric_arg(rate)?;
+    let (p, kind_p) = numeric_arg(per)?;
+    let (n, kind_n) = numeric_arg(nper)?;
+    let (_, kind_v) = numeric_arg(pv)?;
+    let (t, kind_t) = numeric_arg(type_)?;
+    let kind = kind_r.join(kind_p).join(kind_n).join(kind_v).join(kind_t);
 
-            if *t != 0.0 && *t != 1.0 {
-                return Err(FunctionError::ArgumentError {
-                    message: "type must be 0 or 1".to_string(),
-                });
-            }
-
-            // Calculate total payment
-            let payment = match pmt(rate, nper, pv, type_)? {
-                Value::Number(pmt) => pmt,
-                _ => unreachable!(),
-            };
-
-            // Calculate interest payment
-            let interest = match ipmt(rate, per, nper, pv, type_)? {
-                Value::Number(ipmt) => ipmt,
-                _ => unreachable!(),
-            };
-
-            // Principal = Total Payment - Interest
-            let principal = payment - interest;
-
-            Ok(Value::Number(principal))
-        }
-        (Value::Number(_), Value::Number(_), Value::Number(_), Value::Number(_), _) => {
-            Err(FunctionError::TypeError {
-                expected: "Number".to_string(),
-                got: type_.type_name().to_string(),
-            })
-        }
-        (Value::Number(_), Value::Number(_), Value::Number(_), _, _) => {
-            Err(FunctionError::TypeError {
-                expected: "Number".to_string(),
-                got: pv.type_name().to_string(),
-            })
-        }
-        (Value::Number(_), Value::Number(_), _, _, _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: nper.type_name().to_string(),
-        }),
-        (Value::Number(_), _, _, _, _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: per.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: rate.type_name().to_string(),
-        }),
+    if p < 1.0 || p > n {
+        return Err(FunctionError::ArgumentError {
+            message: format!("per must be between 1 and {}", n),
+        });
     }
+
+    if t != 0.0 && t != 1.0 {
+        return Err(FunctionError::ArgumentError {
+            message: "type must be 0 or 1".to_string(),
+        });
+    }
+
+    // Both helpers return whichever representation the caller passed in, so
+    // read them back through numeric_arg rather than matching on Number.
+    let payment = crate::numeric_value(&pmt(rate, nper, pv, type_)?)?;
+    let interest = crate::numeric_value(&ipmt(rate, per, nper, pv, type_)?)?;
+
+    // Principal = Total Payment - Interest
+    let principal = payment - interest;
+
+    kind.wrap(principal)
 }

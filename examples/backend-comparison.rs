@@ -76,6 +76,8 @@ fn main() {
 fn format_result(result: &Value) -> String {
     match result {
         Value::Number(n) => format!("{}", n),
+        Value::Decimal(d) => format!("{}d", d),
+        Value::Integer(i) => format!("{}", i),
         Value::String(s) => format!("\"{}\"", s),
         Value::Boolean(b) => format!("{}", b),
         Value::Symbol(s) => format!(":{}", s),

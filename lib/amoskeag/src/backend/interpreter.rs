@@ -185,7 +185,7 @@ mod tests {
         let compiled = backend.compile(&expr, &[]).unwrap();
         let result = backend.execute(&compiled, &data).unwrap();
 
-        assert_eq!(result, Value::Number(5.0));
+        assert_eq!(result, Value::Integer(5));
     }
 
     #[test]
@@ -205,7 +205,7 @@ mod tests {
         let compiled = backend.compile(&expr, &[]).unwrap();
         let result = backend.execute(&compiled, &data).unwrap();
 
-        assert_eq!(result, Value::Number(10.0));
+        assert_eq!(result, Value::Integer(10));
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
         let expr = parse_expr("user.age");
 
         let mut user = HashMap::new();
-        user.insert("age".to_string(), Value::Number(25.0));
+        user.insert("age".to_string(), Value::Integer(25));
 
         let mut data = HashMap::new();
         data.insert("user".to_string(), Value::Dictionary(user));
@@ -234,7 +234,7 @@ mod tests {
         let compiled = backend.compile(&expr, &[]).unwrap();
         let result = backend.execute(&compiled, &data).unwrap();
 
-        assert_eq!(result, Value::Number(25.0));
+        assert_eq!(result, Value::Integer(25));
     }
 
     #[test]
@@ -261,9 +261,9 @@ mod tests {
         assert_eq!(
             result,
             Value::Array(vec![
-                Value::Number(1.0),
-                Value::Number(2.0),
-                Value::Number(3.0),
+                Value::Integer(1),
+                Value::Integer(2),
+                Value::Integer(3),
             ])
         );
     }
@@ -279,7 +279,7 @@ mod tests {
 
         if let Value::Dictionary(dict) = result {
             assert_eq!(dict.get("name"), Some(&Value::String("Alice".to_string())));
-            assert_eq!(dict.get("age"), Some(&Value::Number(30.0)));
+            assert_eq!(dict.get("age"), Some(&Value::Integer(30)));
         } else {
             panic!("Expected dictionary");
         }
@@ -288,11 +288,12 @@ mod tests {
     #[test]
     fn test_direct_interpreter_arithmetic() {
         let test_cases = vec![
-            ("2 + 3", Value::Number(5.0)),
-            ("10 - 4", Value::Number(6.0)),
-            ("3 * 4", Value::Number(12.0)),
+            ("2 + 3", Value::Integer(5)),
+            ("10 - 4", Value::Integer(6)),
+            ("3 * 4", Value::Integer(12)),
+            // Division always promotes to Number so that 1 / 2 is 0.5.
             ("20 / 5", Value::Number(4.0)),
-            ("10 % 3", Value::Number(1.0)),
+            ("10 % 3", Value::Integer(1)),
         ];
 
         let backend = DirectInterpreterBackend::new();

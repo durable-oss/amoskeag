@@ -3,17 +3,19 @@
 use crate::{FunctionError, Value};
 
 /// Raise a number to a power
-/// power(base: Number, exponent: Number) -> Number
-pub fn power(base: &Value, exponent: &Value) -> Result<Value, FunctionError> {
-    match (base, exponent) {
-        (Value::Number(b), Value::Number(e)) => Ok(Value::Number(b.powf(*e))),
-        (Value::Number(_), _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: exponent.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: base.type_name().to_string(),
-        }),
+/// power(a, b) -> Number | Integer | Decimal
+///
+/// Delegates to the `power` operator so the function form and the operator form
+/// share one promotion lattice: Integer stays exact, Integer promotes into
+/// Decimal, and mixing Number with Decimal is refused.
+pub fn power(a: &Value, b: &Value) -> Result<Value, FunctionError> {
+    for v in [a, b] {
+        if !v.is_numeric() {
+            return Err(FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: v.type_name().to_string(),
+            });
+        }
     }
+    amoskeag_stdlib_operators::power(a, b).map_err(FunctionError::from)
 }

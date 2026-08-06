@@ -103,6 +103,13 @@ impl Transpiler {
     fn transpile_expr(&mut self, expr: &Expr) -> Result<String, TranspileError> {
         match expr {
             Expr::Number(n) => Ok(format!("Value::Number({})", n)),
+            // Parsed at runtime from the literal text so the generated code
+            // keeps the exact scale without depending on a decimal macro.
+            Expr::Decimal(d) => Ok(format!(
+                "Value::Decimal(\"{}\".parse::<Decimal>().unwrap())",
+                d
+            )),
+            Expr::Integer(i) => Ok(format!("Value::Integer({})", i)),
             Expr::String(s) => Ok(format!("Value::String({:?}.to_string())", s)),
             Expr::Boolean(b) => Ok(format!("Value::Boolean({})", b)),
             Expr::Nil => Ok("Value::Nil".to_string()),

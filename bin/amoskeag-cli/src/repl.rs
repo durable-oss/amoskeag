@@ -156,7 +156,7 @@ mod tests {
     fn test_handle_set_command_valid() {
         let mut data = HashMap::new();
         handle_set_command("x 42", &mut data);
-        assert!(matches!(data.get("x"), Some(Value::Number(n)) if *n == 42.0));
+        assert!(matches!(data.get("x"), Some(Value::Integer(n)) if *n == 42));
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn test_print_data_with_values() {
         let mut data = HashMap::new();
-        data.insert("x".to_string(), Value::Number(42.0));
+        data.insert("x".to_string(), Value::Integer(42));
         // Just ensure it doesn't panic
         print_data(&data);
     }

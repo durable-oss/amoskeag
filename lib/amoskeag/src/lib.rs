@@ -235,9 +235,13 @@ fn validate_ast(expr: &Expr, symbols: &HashSet<String>) -> Result<(), CompileErr
         }
 
         // Literals and variables don't need validation
-        Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Nil | Expr::Variable(_) => {
-            Ok(())
-        }
+        Expr::Number(_)
+        | Expr::Decimal(_)
+        | Expr::Integer(_)
+        | Expr::String(_)
+        | Expr::Boolean(_)
+        | Expr::Nil
+        | Expr::Variable(_) => Ok(()),
     }
 }
 
@@ -255,6 +259,12 @@ fn validate_function_call(name: &str, arg_count: usize) -> Result<(), CompileErr
         ("join", (2, 2)),
         ("truncate", (2, 2)),
         ("replace", (3, 3)),
+        // Numeric type conversions
+        ("Decimal", (1, 1)),
+        ("is_decimal", (1, 1)),
+        ("is_integer", (1, 1)),
+        ("Number", (1, 1)),
+        ("Integer", (1, 1)),
         // Numeric functions
         ("abs", (1, 1)),
         ("ceil", (1, 1)),
@@ -378,6 +388,8 @@ pub fn eval_expr(expr: &Expr, context: &Context) -> Result<Value, EvalError> {
     match expr {
         // Literals
         Expr::Number(n) => Ok(Value::Number(*n)),
+        Expr::Decimal(d) => Ok(Value::Decimal(*d)),
+        Expr::Integer(i) => Ok(Value::Integer(*i)),
         Expr::String(s) => Ok(Value::String(s.clone())),
         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
         Expr::Nil => Ok(Value::Nil),
@@ -544,6 +556,16 @@ fn eval_unary_op(op: UnaryOp, operand: &Value) -> Result<Value, EvalError> {
         UnaryOp::Not => Ok(logical_not(operand)),
         UnaryOp::Negate => match operand {
             Value::Number(n) => Ok(Value::Number(-n)),
+            Value::Decimal(d) => Ok(Value::Decimal(-*d)),
+            // checked_neg guards i64::MIN, which has no positive counterpart.
+            Value::Integer(i) => {
+                i.checked_neg()
+                    .map(Value::Integer)
+                    .ok_or_else(|| EvalError::TypeError {
+                        expected: "Integer within 64-bit range".to_string(),
+                        got: format!("negation of {}", i),
+                    })
+            }
             _ => Err(EvalError::TypeError {
                 expected: "Number".to_string(),
                 got: operand.type_name().to_string(),
@@ -568,6 +590,11 @@ fn call_function(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         "replace" => replace(&args[0], &args[1], &args[2]).map_err(EvalError::from),
 
         // Numeric functions
+        "Decimal" => decimal(&args[0]).map_err(EvalError::from),
+        "is_decimal" => Ok(is_decimal(&args[0])),
+        "is_integer" => Ok(is_integer(&args[0])),
+        "Number" => number(&args[0]).map_err(EvalError::from),
+        "Integer" => integer(&args[0]).map_err(EvalError::from),
         "abs" => abs(&args[0]).map_err(EvalError::from),
         "ceil" => ceil(&args[0]).map_err(EvalError::from),
         "floor" => floor(&args[0]).map_err(EvalError::from),
@@ -682,7 +709,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(42.0));
+        assert_eq!(result, Value::Integer(42));
     }
 
     #[test]
@@ -691,7 +718,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(14.0));
+        assert_eq!(result, Value::Integer(14));
     }
 
     #[test]
@@ -700,13 +727,13 @@ mod tests {
         let program = compile(source, &[]).unwrap();
 
         let mut driver = HashMap::new();
-        driver.insert("age".to_string(), Value::Number(25.0));
+        driver.insert("age".to_string(), Value::Integer(25));
 
         let mut data = HashMap::new();
         data.insert("driver".to_string(), Value::Dictionary(driver));
 
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(25.0));
+        assert_eq!(result, Value::Integer(25));
     }
 
     #[test]
@@ -721,7 +748,7 @@ mod tests {
         let program = compile(source, &["continue", "deny"]).unwrap();
 
         let mut driver = HashMap::new();
-        driver.insert("age".to_string(), Value::Number(25.0));
+        driver.insert("age".to_string(), Value::Integer(25));
 
         let mut data = HashMap::new();
         data.insert("driver".to_string(), Value::Dictionary(driver));
@@ -771,6 +798,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
+        // Integer * Number widens to Number.
         assert_eq!(result, Value::Number(120.0));
     }
 
@@ -860,7 +888,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(30.0));
+        assert_eq!(result, Value::Integer(30));
     }
 
     #[test]
@@ -879,7 +907,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(2.0));
+        assert_eq!(result, Value::Integer(2));
     }
 
     #[test]
@@ -909,8 +937,8 @@ mod tests {
         assert_eq!(
             result,
             Value::Array(vec![
-                Value::Array(vec![Value::Number(1.0), Value::Number(2.0)]),
-                Value::Array(vec![Value::Number(3.0), Value::Number(4.0)]),
+                Value::Array(vec![Value::Integer(1), Value::Integer(2)]),
+                Value::Array(vec![Value::Integer(3), Value::Integer(4)]),
             ])
         );
     }
@@ -968,7 +996,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(1.0));
+        assert_eq!(result, Value::Integer(1));
     }
 
     #[test]
@@ -977,7 +1005,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(-5.0));
+        assert_eq!(result, Value::Integer(-5));
     }
 
     #[test]
@@ -986,7 +1014,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(27.0));
+        assert_eq!(result, Value::Integer(27));
     }
 
     #[test]
@@ -1029,7 +1057,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
 
         let mut level5 = HashMap::new();
-        level5.insert("e".to_string(), Value::Number(42.0));
+        level5.insert("e".to_string(), Value::Integer(42));
 
         let mut level4 = HashMap::new();
         level4.insert("d".to_string(), Value::Dictionary(level5));
@@ -1044,7 +1072,7 @@ mod tests {
         data.insert("a".to_string(), Value::Dictionary(level2));
 
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(42.0));
+        assert_eq!(result, Value::Integer(42));
     }
 
     #[test]
@@ -1066,7 +1094,7 @@ mod tests {
         let program = compile(source, &[]).unwrap();
         let data = HashMap::new();
         let result = evaluate(&program, &data).unwrap();
-        assert_eq!(result, Value::Number(20.0));
+        assert_eq!(result, Value::Integer(20));
     }
 
     #[test]
@@ -1078,7 +1106,7 @@ mod tests {
 
         if let Value::Array(arr) = result {
             assert_eq!(arr.len(), 5);
-            assert_eq!(arr[0], Value::Number(1.0));
+            assert_eq!(arr[0], Value::Integer(1));
             assert_eq!(arr[1], Value::String("hello".to_string()));
             assert_eq!(arr[2], Value::Boolean(true));
             assert_eq!(arr[3], Value::Nil);
@@ -1131,19 +1159,21 @@ mod tests {
     #[test]
     fn test_numeric_functions() {
         let test_cases = vec![
-            ("abs(-5)", Value::Number(5.0)),
-            ("abs(5)", Value::Number(5.0)),
+            ("abs(-5)", Value::Integer(5)),
+            ("abs(5)", Value::Integer(5)),
+            // Number in, Number out: these preserve the argument's type.
             ("ceil(3.2)", Value::Number(4.0)),
             ("floor(3.8)", Value::Number(3.0)),
             ("round(3.5)", Value::Number(4.0)),
             ("round(2.71828, 2)", Value::Number(2.72)),
-            ("plus(2, 3)", Value::Number(5.0)),
-            ("minus(5, 3)", Value::Number(2.0)),
-            ("times(4, 5)", Value::Number(20.0)),
+            ("plus(2, 3)", Value::Integer(5)),
+            ("minus(5, 3)", Value::Integer(2)),
+            ("times(4, 5)", Value::Integer(20)),
+            // Division always promotes to Number.
             ("divided_by(10, 2)", Value::Number(5.0)),
-            ("modulo(10, 3)", Value::Number(1.0)),
-            ("max(5, 10)", Value::Number(10.0)),
-            ("min(5, 10)", Value::Number(5.0)),
+            ("modulo(10, 3)", Value::Integer(1)),
+            ("max(5, 10)", Value::Integer(10)),
+            ("min(5, 10)", Value::Integer(5)),
         ];
 
         for (source, expected) in test_cases {
@@ -1157,15 +1187,15 @@ mod tests {
     #[test]
     fn test_collection_functions() {
         let test_cases = vec![
-            ("size([1, 2, 3])", Value::Number(3.0)),
-            ("size({'a': 1, 'b': 2})", Value::Number(2.0)),
-            ("first([1, 2, 3])", Value::Number(1.0)),
-            ("last([1, 2, 3])", Value::Number(3.0)),
+            ("size([1, 2, 3])", Value::Integer(3)),
+            ("size({'a': 1, 'b': 2})", Value::Integer(2)),
+            ("first([1, 2, 3])", Value::Integer(1)),
+            ("last([1, 2, 3])", Value::Integer(3)),
             ("contains([1, 2, 3], 2)", Value::Boolean(true)),
             ("contains([1, 2, 3], 4)", Value::Boolean(false)),
-            ("sum([1, 2, 3, 4])", Value::Number(10.0)),
+            ("sum([1, 2, 3, 4])", Value::Integer(10)),
             ("avg([1, 2, 3, 4])", Value::Number(2.5)),
-            ("at([10, 20, 30], 1)", Value::Number(20.0)),
+            ("at([10, 20, 30], 1)", Value::Integer(20)),
             (
                 "keys({'a': 1, 'b': 2})",
                 Value::Array(vec![
@@ -1176,9 +1206,9 @@ mod tests {
             (
                 "uniq([1, 2, 1, 3, 2])",
                 Value::Array(vec![
-                    Value::Number(1.0),
-                    Value::Number(2.0),
-                    Value::Number(3.0),
+                    Value::Integer(1),
+                    Value::Integer(2),
+                    Value::Integer(3),
                 ]),
             ),
         ];
@@ -1196,8 +1226,8 @@ mod tests {
         let test_cases = vec![
             ("choose(1, ['yes', 'no'])", Value::String("yes".to_string())),
             ("choose(2, ['yes', 'no'])", Value::String("no".to_string())),
-            ("if_then_else(true, 1, 2)", Value::Number(1.0)),
-            ("if_then_else(false, 1, 2)", Value::Number(2.0)),
+            ("if_then_else(true, 1, 2)", Value::Integer(1)),
+            ("if_then_else(false, 1, 2)", Value::Integer(2)),
             ("is_number(42)", Value::Boolean(true)),
             ("is_number('42')", Value::Boolean(false)),
             ("is_string('hello')", Value::Boolean(true)),

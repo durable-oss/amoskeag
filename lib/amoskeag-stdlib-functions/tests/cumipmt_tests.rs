@@ -14,8 +14,10 @@ fn test_cumipmt_wrong_type_rate() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "String");
     } else {
         panic!("Expected TypeError");
     }
@@ -33,8 +35,10 @@ fn test_cumipmt_wrong_type_nper() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "Boolean");
     } else {
         panic!("Expected TypeError");
     }
@@ -52,8 +56,10 @@ fn test_cumipmt_wrong_type_pv() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "Nil");
     } else {
         panic!("Expected TypeError");
     }
@@ -71,8 +77,10 @@ fn test_cumipmt_wrong_type_start_period() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "Array");
     } else {
         panic!("Expected TypeError");
     }
@@ -90,8 +98,10 @@ fn test_cumipmt_wrong_type_end_period() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "String");
     } else {
         panic!("Expected TypeError");
     }
@@ -109,8 +119,10 @@ fn test_cumipmt_wrong_type_type() {
     );
     assert!(result.is_err());
     if let Err(FunctionError::TypeError { expected, got }) = result {
-        assert_eq!(expected, "all arguments must be Numbers");
-        assert_eq!(got, "mixed types");
+        // numeric_arg reports the specific offending argument rather than
+        // lumping every case into one "mixed types" message.
+        assert_eq!(expected, "Number");
+        assert_eq!(got, "Boolean");
     } else {
         panic!("Expected TypeError");
     }

@@ -33,6 +33,10 @@ impl RubyTranspiler {
     fn transpile_expr(&mut self, expr: &Expr) -> Result<String, TranspileError> {
         match expr {
             Expr::Number(n) => Ok(self.transpile_number(*n)),
+            // BigDecimal is constructed from a string to preserve exact scale.
+            // Requires `require 'bigdecimal'` in the generated program.
+            Expr::Decimal(d) => Ok(format!("BigDecimal(\"{}\")", d)),
+            Expr::Integer(i) => Ok(format!("{}", i)),
             Expr::String(s) => Ok(self.transpile_string(s)),
             Expr::Boolean(b) => Ok(self.transpile_boolean(*b)),
             Expr::Nil => Ok("nil".to_string()),
@@ -252,6 +256,8 @@ impl RubyTranspiler {
         let needs_parens = !matches!(
             operand,
             Expr::Number(_)
+                | Expr::Decimal(_)
+                | Expr::Integer(_)
                 | Expr::String(_)
                 | Expr::Boolean(_)
                 | Expr::Nil

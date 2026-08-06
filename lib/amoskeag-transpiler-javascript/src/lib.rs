@@ -164,6 +164,16 @@ fn transpile_expr(expr: &Expr, indent: &str, depth: usize) -> Result<String, Tra
     match expr {
         // Literals
         Expr::Number(n) => Ok(format!("{}", n)),
+        Expr::Integer(i) => Ok(format!("{}", i)),
+        // JavaScript has no exact decimal type. Emitting a float literal here
+        // would silently reintroduce the binary rounding error the program
+        // used `d` to avoid, so refuse instead of generating wrong-but-running
+        // code. Supporting this means emitting calls into a decimal library.
+        Expr::Decimal(_) => Err(TranspileError::UnsupportedExpression(
+            "decimal literals have no exact JavaScript equivalent; \
+             convert with Number(x) if approximate arithmetic is acceptable"
+                .to_string(),
+        )),
         Expr::String(s) => {
             // Escape special characters for JavaScript strings
             let escaped = s

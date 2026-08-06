@@ -33,6 +33,10 @@ fn format_value_with_depth(value: &Value, depth: usize) -> String {
                 n.to_string()
             }
         }
+        // Decimals print at their own scale: 1.50d stays "1.50". Unlike
+        // Number above, trailing zeros are significant here and must survive.
+        Value::Decimal(d) => d.to_string(),
+        Value::Integer(i) => i.to_string(),
         Value::String(s) => s.clone(),
         Value::Boolean(b) => b.to_string(),
         Value::Nil => "nil".to_string(),
@@ -71,9 +75,9 @@ mod tests {
 
     #[test]
     fn test_format_number_integer() {
-        assert_eq!(format_value(&Value::Number(42.0)), "42");
-        assert_eq!(format_value(&Value::Number(-100.0)), "-100");
-        assert_eq!(format_value(&Value::Number(0.0)), "0");
+        assert_eq!(format_value(&Value::Integer(42)), "42");
+        assert_eq!(format_value(&Value::Integer(-100)), "-100");
+        assert_eq!(format_value(&Value::Integer(0)), "0");
     }
 
     #[test]
@@ -127,9 +131,9 @@ mod tests {
     #[test]
     fn test_format_array() {
         let arr = Value::Array(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-            Value::Number(3.0),
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(3),
         ]);
         assert_eq!(format_value(&arr), "[1, 2, 3]");
     }
@@ -137,7 +141,7 @@ mod tests {
     #[test]
     fn test_format_mixed_array() {
         let arr = Value::Array(vec![
-            Value::Number(42.0),
+            Value::Integer(42),
             Value::String("hello".to_string()),
             Value::Boolean(true),
         ]);
@@ -159,7 +163,7 @@ mod tests {
 
     #[test]
     fn test_format_nested_structures() {
-        let inner = Value::Array(vec![Value::Number(1.0), Value::Number(2.0)]);
+        let inner = Value::Array(vec![Value::Integer(1), Value::Integer(2)]);
         let mut map = HashMap::new();
         map.insert("items".to_string(), inner);
         let outer = Value::Dictionary(map);

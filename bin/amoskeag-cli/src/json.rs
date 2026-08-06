@@ -57,6 +57,15 @@ fn json_to_value_with_depth(json: &serde_json::Value, depth: usize) -> Result<Va
         serde_json::Value::Null => Ok(Value::Nil),
         serde_json::Value::Bool(b) => Ok(Value::Boolean(*b)),
         serde_json::Value::Number(n) => {
+            // Integral JSON numbers become Integer so that IDs, counts, and
+            // quantities stay exact and can promote into decimal arithmetic.
+            // Fractional ones become Number: JSON has no way to say "this is
+            // exact base-10", so claiming Decimal here would be a lie. Read
+            // money as a JSON string and convert with Decimal(x).
+            if let Some(i) = n.as_i64() {
+                return Ok(Value::Integer(i));
+            }
+
             if let Some(f) = n.as_f64() {
                 if f.is_nan() {
                     bail!("JSON number converted to NaN");
@@ -125,7 +134,7 @@ mod tests {
         let result = parse_json_data(r#"{"name": "test", "value": 42}"#).unwrap();
         assert_eq!(result.len(), 2);
         assert!(matches!(result.get("name"), Some(Value::String(s)) if s == "test"));
-        assert!(matches!(result.get("value"), Some(Value::Number(n)) if *n == 42.0));
+        assert!(matches!(result.get("value"), Some(Value::Integer(n)) if *n == 42));
     }
 
     #[test]
@@ -134,7 +143,7 @@ mod tests {
         assert_eq!(result.len(), 1);
         if let Some(Value::Dictionary(user)) = result.get("user") {
             assert!(matches!(user.get("name"), Some(Value::String(s)) if s == "alice"));
-            assert!(matches!(user.get("age"), Some(Value::Number(n)) if *n == 30.0));
+            assert!(matches!(user.get("age"), Some(Value::Integer(n)) if *n == 30));
         } else {
             panic!("Expected dictionary");
         }
@@ -145,9 +154,9 @@ mod tests {
         let result = parse_json_data(r#"{"items": [1, 2, 3]}"#).unwrap();
         if let Some(Value::Array(arr)) = result.get("items") {
             assert_eq!(arr.len(), 3);
-            assert!(matches!(arr[0], Value::Number(n) if n == 1.0));
-            assert!(matches!(arr[1], Value::Number(n) if n == 2.0));
-            assert!(matches!(arr[2], Value::Number(n) if n == 3.0));
+            assert!(matches!(arr[0], Value::Integer(n) if n == 1));
+            assert!(matches!(arr[1], Value::Integer(n) if n == 2));
+            assert!(matches!(arr[2], Value::Integer(n) if n == 3));
         } else {
             panic!("Expected array");
         }
@@ -192,7 +201,7 @@ mod tests {
         ));
         assert!(matches!(
             json_to_value(&serde_json::json!(42)),
-            Ok(Value::Number(n)) if n == 42.0
+            Ok(Value::Integer(n)) if n == 42
         ));
         assert!(matches!(
             json_to_value(&serde_json::json!("hello")),

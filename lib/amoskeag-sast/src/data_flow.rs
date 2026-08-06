@@ -226,7 +226,13 @@ impl DataFlowAnalyzer {
 
     fn analyze_expr(&mut self, expr: &Expr) -> Vec<usize> {
         match expr {
-            Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Nil | Expr::Symbol(_) => {
+            Expr::Number(_)
+            | Expr::Decimal(_)
+            | Expr::Integer(_)
+            | Expr::String(_)
+            | Expr::Boolean(_)
+            | Expr::Nil
+            | Expr::Symbol(_) => {
                 // Literals create no data flow
                 vec![]
             }

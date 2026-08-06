@@ -6,9 +6,9 @@ use crate::{FunctionError, Value};
 /// size(val: String | Array | Dictionary) -> Number
 pub fn size(value: &Value) -> Result<Value, FunctionError> {
     match value {
-        Value::String(s) => Ok(Value::Number(s.len() as f64)),
-        Value::Array(arr) => Ok(Value::Number(arr.len() as f64)),
-        Value::Dictionary(dict) => Ok(Value::Number(dict.len() as f64)),
+        Value::String(s) => Ok(Value::Integer(s.len() as i64)),
+        Value::Array(arr) => Ok(Value::Integer(arr.len() as i64)),
+        Value::Dictionary(dict) => Ok(Value::Integer(dict.len() as i64)),
         _ => Err(FunctionError::TypeError {
             expected: "String, Array, or Dictionary".to_string(),
             got: value.type_name().to_string(),
@@ -65,27 +65,40 @@ pub fn contains(array: &Value, value: &Value) -> Result<Value, FunctionError> {
 /// Sum an array of numbers
 /// sum(arr: Array) -> Number
 pub fn sum(value: &Value) -> Result<Value, FunctionError> {
-    match value {
-        Value::Array(arr) => {
-            let mut total = 0.0;
-            for item in arr {
-                match item {
-                    Value::Number(n) => total += n,
-                    _ => {
-                        return Err(FunctionError::TypeError {
-                            expected: "Array of Numbers".to_string(),
-                            got: format!("Array containing {}", item.type_name()),
-                        })
-                    }
-                }
-            }
-            Ok(Value::Number(total))
-        }
-        _ => Err(FunctionError::TypeError {
+    let Value::Array(arr) = value else {
+        return Err(FunctionError::TypeError {
             expected: "Array".to_string(),
             got: value.type_name().to_string(),
-        }),
+        });
+    };
+
+    if arr.is_empty() {
+        return Ok(Value::Integer(0));
     }
+
+    // Summing a column of money is the canonical reason Decimal exists, so
+    // when every element is exact the total is accumulated with exact
+    // arithmetic rather than through f64. Mixing Number with Decimal is
+    // refused here for the same reason the `+` operator refuses it.
+    let mut acc = arr[0].clone();
+    if !acc.is_numeric() {
+        return Err(FunctionError::TypeError {
+            expected: "Array of Numbers".to_string(),
+            got: format!("Array containing {}", acc.type_name()),
+        });
+    }
+
+    for item in &arr[1..] {
+        if !item.is_numeric() {
+            return Err(FunctionError::TypeError {
+                expected: "Array of Numbers".to_string(),
+                got: format!("Array containing {}", item.type_name()),
+            });
+        }
+        acc = amoskeag_stdlib_operators::add(&acc, item)?;
+    }
+
+    Ok(acc)
 }
 
 /// Calculate the average of an array of numbers
@@ -97,11 +110,15 @@ pub fn avg(value: &Value) -> Result<Value, FunctionError> {
                 return Ok(Value::Nil);
             }
 
+            // Divide through the operator so an exact total stays exact where
+            // the division is representable, and so the count promotes
+            // correctly rather than forcing f64.
             let total = sum(value)?;
-            match total {
-                Value::Number(n) => Ok(Value::Number(n / arr.len() as f64)),
-                _ => unreachable!(),
-            }
+            let count = i64::try_from(arr.len()).map_err(|_| FunctionError::ValueError {
+                message: "array too large to average".to_string(),
+            })?;
+            amoskeag_stdlib_operators::divide(&total, &Value::Integer(count))
+                .map_err(FunctionError::from)
         }
         _ => Err(FunctionError::TypeError {
             expected: "Array".to_string(),
@@ -118,13 +135,13 @@ pub fn sort(value: &Value) -> Result<Value, FunctionError> {
             let mut sorted = arr.clone();
 
             // Check if all elements are numbers or all are strings
-            let all_numbers = arr.iter().all(|v| matches!(v, Value::Number(_)));
+            let all_numbers = arr.iter().all(|v| v.is_numeric());
             let all_strings = arr.iter().all(|v| matches!(v, Value::String(_)));
 
             if all_numbers {
                 sorted.sort_by(|a, b| {
-                    if let (Value::Number(x), Value::Number(y)) = (a, b) {
-                        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+                    if let (Ok(x), Ok(y)) = (crate::numeric_value(a), crate::numeric_value(b)) {
+                        x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
                     } else {
                         std::cmp::Ordering::Equal
                     }
@@ -204,8 +221,9 @@ pub fn reverse(value: &Value) -> Result<Value, FunctionError> {
 /// at(arr: Array, index: Number) -> Any
 pub fn at(array: &Value, index: &Value) -> Result<Value, FunctionError> {
     match (array, index) {
-        (Value::Array(arr), Value::Number(idx)) => {
-            let i = *idx as i64;
+        // Index literals lex as Integer, so match any numeric variant here.
+        (Value::Array(arr), idx) if idx.is_numeric() => {
+            let i = crate::numeric_value(idx)? as i64;
             let actual_index = if i < 0 {
                 // Support negative indexing
                 (arr.len() as i64 + i) as usize
@@ -264,7 +282,7 @@ pub fn group_by(array: &Value, key: &Value) -> Result<Value, FunctionError> {
                             // Convert the key value to a string for grouping
                             let group_key = match key_value {
                                 Value::String(s) => s.clone(),
-                                Value::Number(n) => n.to_string(),
+                                v if v.is_numeric() => v.to_string(),
                                 Value::Boolean(b) => b.to_string(),
                                 Value::Nil => "nil".to_string(),
                                 _ => continue, // Skip complex types
@@ -351,7 +369,7 @@ mod tests {
     fn test_size() {
         assert_eq!(
             size(&Value::String("hello".to_string())).unwrap(),
-            Value::Number(5.0)
+            Value::Integer(5)
         );
         assert_eq!(
             size(&Value::Array(vec![
@@ -360,7 +378,7 @@ mod tests {
                 Value::Number(3.0)
             ]))
             .unwrap(),
-            Value::Number(3.0)
+            Value::Integer(3)
         );
     }
 

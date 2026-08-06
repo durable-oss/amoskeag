@@ -3,9 +3,41 @@
 //! Detects common programming errors in Amoskeag expressions.
 
 use crate::range_analysis::ValueRange;
-use amoskeag_parser::{BinaryOp, Expr, UnaryOp};
+use amoskeag_parser::{BinaryOp, Expr, ToPrimitive, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// True if an expression is a literal zero in any numeric representation.
+///
+/// Integer literals lex as `Expr::Integer`, not `Expr::Number`, so checking a
+/// single variant would silently miss `x / 0` — the most important case this
+/// analyzer catches.
+fn is_zero_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(n) => *n == 0.0,
+        Expr::Integer(i) => *i == 0,
+        Expr::Decimal(d) => d.is_zero(),
+        _ => false,
+    }
+}
+
+/// The `f64` value of a numeric literal, whatever variant it is written as.
+///
+/// Static analysis reasons in `f64`; a decimal's conversion is approximate but
+/// cannot affect evaluation, only this analysis of it.
+fn numeric_literal(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Number(n) => Some(*n),
+        Expr::Integer(i) => Some(*i as f64),
+        Expr::Decimal(d) => d.to_f64(),
+        _ => None,
+    }
+}
+
+/// Both operands as `f64`, when both are numeric literals.
+fn numeric_literal_pair(left: &Expr, right: &Expr) -> Option<(f64, f64)> {
+    Some((numeric_literal(left)?, numeric_literal(right)?))
+}
 
 /// Severity level of a detected error
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +133,12 @@ impl ErrorDetector {
 
     fn analyze_expr(&mut self, expr: &Expr, ranges: &HashMap<String, ValueRange>) {
         match expr {
-            Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Nil => {
+            Expr::Number(_)
+            | Expr::Decimal(_)
+            | Expr::Integer(_)
+            | Expr::String(_)
+            | Expr::Boolean(_)
+            | Expr::Nil => {
                 // Literals are always safe
             }
 
@@ -250,26 +287,23 @@ impl ErrorDetector {
 
                 // Check for division by zero
                 if matches!(op, BinaryOp::Divide | BinaryOp::Modulo) {
-                    if let Expr::Number(n) = **right {
-                        if n == 0.0 {
-                            self.errors.push(ProgrammingError {
-                                severity: ErrorSeverity::Critical,
-                                message: "Division by zero".to_string(),
-                                category: ErrorCategory::DivisionByZero,
-                                location: Some(format!(
-                                    "{} by zero",
-                                    if matches!(op, BinaryOp::Divide) {
-                                        "division"
-                                    } else {
-                                        "modulo"
-                                    }
-                                )),
-                                suggestion: Some(
-                                    "Replace divisor with a non-zero value or add a check"
-                                        .to_string(),
-                                ),
-                            });
-                        }
+                    if is_zero_literal(right) {
+                        self.errors.push(ProgrammingError {
+                            severity: ErrorSeverity::Critical,
+                            message: "Division by zero".to_string(),
+                            category: ErrorCategory::DivisionByZero,
+                            location: Some(format!(
+                                "{} by zero",
+                                if matches!(op, BinaryOp::Divide) {
+                                    "division"
+                                } else {
+                                    "modulo"
+                                }
+                            )),
+                            suggestion: Some(
+                                "Replace divisor with a non-zero value or add a check".to_string(),
+                            ),
+                        });
                     } else {
                         // Check if right side could be zero based on range analysis
                         if let Some(var_name) = self.extract_variable_name(right) {
@@ -290,7 +324,7 @@ impl ErrorDetector {
 
                 // Check for integer overflow
                 if matches!(op, BinaryOp::Multiply | BinaryOp::Add) {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
                         if a.is_finite() && b.is_finite() {
                             let result = match op {
                                 BinaryOp::Multiply => a * b,
@@ -317,8 +351,8 @@ impl ErrorDetector {
 
                 // Check for suspicious comparisons
                 if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
-                        if (a - b).abs() < f64::EPSILON && *a != *b {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
+                        if (a - b).abs() < f64::EPSILON && a != b {
                             self.errors.push(ProgrammingError {
                                 severity: ErrorSeverity::Info,
                                 message: "Floating-point equality comparison may be unreliable".to_string(),
@@ -370,8 +404,8 @@ impl ErrorDetector {
             "at" => {
                 // Array access function - check for out of bounds
                 if args.len() >= 2 {
-                    if let (Expr::Array(arr), Expr::Number(idx)) = (&args[0], &args[1]) {
-                        let index = *idx as i64;
+                    if let (Expr::Array(arr), Some(idx)) = (&args[0], numeric_literal(&args[1])) {
+                        let index = idx as i64;
                         if index < 0 || index >= arr.len() as i64 {
                             self.errors.push(ProgrammingError {
                                 severity: ErrorSeverity::Critical,
@@ -390,16 +424,14 @@ impl ErrorDetector {
             }
             // Check for division by zero
             "divided_by" if args.len() >= 2 => {
-                if let Expr::Number(n) = &args[1] {
-                    if *n == 0.0 {
-                        self.errors.push(ProgrammingError {
-                            severity: ErrorSeverity::Critical,
-                            message: "Division by zero in divided_by function".to_string(),
-                            category: ErrorCategory::DivisionByZero,
-                            location: Some("divided_by function".to_string()),
-                            suggestion: Some("Use a non-zero divisor".to_string()),
-                        });
-                    }
+                if is_zero_literal(&args[1]) {
+                    self.errors.push(ProgrammingError {
+                        severity: ErrorSeverity::Critical,
+                        message: "Division by zero in divided_by function".to_string(),
+                        category: ErrorCategory::DivisionByZero,
+                        location: Some("divided_by function".to_string()),
+                        suggestion: Some("Use a non-zero divisor".to_string()),
+                    });
                 }
             }
             _ => {}
@@ -411,28 +443,28 @@ impl ErrorDetector {
             Expr::Boolean(b) => Some(*b),
             Expr::Binary { op, left, right } => match op {
                 BinaryOp::Equal => {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
                         Some(a == b)
                     } else {
                         None
                     }
                 }
                 BinaryOp::NotEqual => {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
                         Some(a != b)
                     } else {
                         None
                     }
                 }
                 BinaryOp::Less => {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
                         Some(a < b)
                     } else {
                         None
                     }
                 }
                 BinaryOp::Greater => {
-                    if let (Expr::Number(a), Expr::Number(b)) = (&**left, &**right) {
+                    if let Some((a, b)) = numeric_literal_pair(left, right) {
                         Some(a > b)
                     } else {
                         None

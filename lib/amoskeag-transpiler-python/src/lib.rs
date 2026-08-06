@@ -167,6 +167,10 @@ fn transpile_expr(expr: &Expr, indent: &str, depth: usize) -> Result<String, Tra
     match expr {
         // Literals
         Expr::Number(n) => Ok(format!("{}", n)),
+        // Python's decimal.Decimal is constructed from a string so the literal
+        // keeps its exact scale; Decimal(1.50) would inherit binary float error.
+        Expr::Decimal(d) => Ok(format!("Decimal('{}')", d)),
+        Expr::Integer(i) => Ok(format!("{}", i)),
         Expr::String(s) => Ok(format!("{:?}", s)),
         Expr::Boolean(b) => Ok(if *b { "True" } else { "False" }.to_string()),
         Expr::Nil => Ok("None".to_string()),

@@ -142,8 +142,9 @@ pub fn join(array: &Value, separator: &Value) -> Result<Value, FunctionError> {
 /// truncate(str: String, len: Number) -> String
 pub fn truncate(value: &Value, length: &Value) -> Result<Value, FunctionError> {
     match (value, length) {
-        (Value::String(s), Value::Number(len)) => {
-            let max_len = (*len).max(0.0) as usize;
+        (Value::String(s), len_v) if len_v.is_numeric() => {
+            let len = crate::numeric_value(len_v)?;
+            let max_len = len.max(0.0) as usize;
             if s.len() <= max_len {
                 Ok(Value::String(s.clone()))
             } else {

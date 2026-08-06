@@ -91,11 +91,11 @@ fn test_06_array_operations() {
     let result = evaluate(&program, &data).expect("Evaluation failed");
 
     let expected = dict([
-        ("total", Value::Number(150.0)),
+        ("total", Value::Integer(150)),
         ("average", Value::Number(30.0)),
-        ("count", Value::Number(5.0)),
-        ("first", Value::Number(10.0)),
-        ("last", Value::Number(50.0)),
+        ("count", Value::Integer(5)),
+        ("first", Value::Integer(10)),
+        ("last", Value::Integer(50)),
     ]);
 
     assert_eq!(result, expected);
@@ -301,7 +301,7 @@ fn test_14_financial_calculations() {
     // PMT returns negative values for cash outflows (loan payments)
     // So we expect negative values throughout
     let expected = dict([
-        ("loan_amount", Value::Number(250000.0)),
+        ("loan_amount", Value::Integer(250000)),
         ("monthly_payment", Value::Number(-1266.71)),
         ("total_paid", Value::Number(-456016.78)),
         ("total_interest", Value::Number(-706016.78)),
@@ -384,11 +384,11 @@ fn test_19_array_filtering() {
     let result = evaluate(&program, &data).expect("Evaluation failed");
 
     let expected = dict([
-        ("total_value", Value::Number(1675.0)),
+        ("total_value", Value::Integer(1675)),
         ("average_price", Value::Number(418.75)),
-        ("cheapest", Value::Number(25.0)),
-        ("most_expensive", Value::Number(1200.0)),
-        ("product_count", Value::Number(4.0)),
+        ("cheapest", Value::Integer(25)),
+        ("most_expensive", Value::Integer(1200)),
+        ("product_count", Value::Integer(4)),
     ]);
 
     assert_eq!(result, expected);
@@ -416,7 +416,7 @@ fn test_20_string_formatting() {
             "tags_joined",
             Value::String("rust, typescript, python".to_string()),
         ),
-        ("tag_count", Value::Number(3.0)),
+        ("tag_count", Value::Integer(3)),
     ]);
 
     assert_eq!(result, expected);
@@ -595,7 +595,7 @@ fn test_edge_case_deep_nesting() {
     let program = compile(&source, &[]).expect("Compilation failed");
     let data = HashMap::new();
     let result = evaluate(&program, &data).expect("Evaluation failed");
-    assert_eq!(result, Value::Number(5.0));
+    assert_eq!(result, Value::Integer(5));
 }
 
 #[test]
@@ -613,7 +613,8 @@ fn test_edge_case_empty_array() {
     let program = compile(&source, &[]).expect("Compilation failed");
     let data = HashMap::new();
     let result = evaluate(&program, &data).expect("Evaluation failed");
-    assert_eq!(result, Value::Number(0.0));
+    // Counts are exact integers.
+    assert_eq!(result, Value::Integer(0));
 }
 
 #[test]

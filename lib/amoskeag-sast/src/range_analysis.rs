@@ -2,7 +2,7 @@
 //!
 //! Tracks possible value ranges for expressions to detect potential errors.
 
-use amoskeag_parser::{BinaryOp, Expr, UnaryOp};
+use amoskeag_parser::{BinaryOp, Expr, ToPrimitive, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -273,6 +273,17 @@ impl RangeAnalyzer {
     fn analyze_expr(&mut self, expr: &Expr) -> ValueRange {
         match expr {
             Expr::Number(n) => ValueRange::Exact(*n),
+
+            Expr::Integer(i) => ValueRange::Exact(*i as f64),
+
+            // Range analysis works in f64. A decimal's value converts closely
+            // enough to bound-check against (division by zero, out-of-range
+            // comparisons); the conversion cannot affect the evaluated result,
+            // only this static approximation of it.
+            Expr::Decimal(d) => match d.to_f64() {
+                Some(v) => ValueRange::Exact(v),
+                None => ValueRange::Any,
+            },
 
             Expr::String(_) | Expr::Boolean(_) | Expr::Symbol(_) => ValueRange::NonNumeric,
 

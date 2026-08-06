@@ -1,6 +1,6 @@
 //! nominal function
 
-use crate::{FunctionError, Value};
+use crate::{numeric_arg, FunctionError, Value};
 
 /// Calculate the nominal annual interest rate
 /// nominal(effect_rate: Number, npery: Number) -> Number
@@ -10,31 +10,23 @@ use crate::{FunctionError, Value};
 ///
 /// Example: nominal(0.053543, 4) = nominal rate for 5.3543% effective rate compounded quarterly
 pub fn nominal(effect_rate: &Value, npery: &Value) -> Result<Value, FunctionError> {
-    match (effect_rate, npery) {
-        (Value::Number(r), Value::Number(n)) => {
-            if *n < 1.0 {
-                return Err(FunctionError::ArgumentError {
-                    message: "npery must be at least 1".to_string(),
-                });
-            }
+    let (r, kind_r) = numeric_arg(effect_rate)?;
+    let (n, kind_n) = numeric_arg(npery)?;
+    let kind = kind_r.join(kind_n);
 
-            if *r <= -1.0 {
-                return Err(FunctionError::ArgumentError {
-                    message: "effect_rate must be greater than -1".to_string(),
-                });
-            }
-
-            let nominal = ((1.0 + r).powf(1.0 / n) - 1.0) * n;
-
-            Ok(Value::Number(nominal))
-        }
-        (Value::Number(_), _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: npery.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: effect_rate.type_name().to_string(),
-        }),
+    if n < 1.0 {
+        return Err(FunctionError::ArgumentError {
+            message: "npery must be at least 1".to_string(),
+        });
     }
+
+    if r <= -1.0 {
+        return Err(FunctionError::ArgumentError {
+            message: "effect_rate must be greater than -1".to_string(),
+        });
+    }
+
+    let nominal = ((1.0 + r).powf(1.0 / n) - 1.0) * n;
+
+    kind.wrap(nominal)
 }

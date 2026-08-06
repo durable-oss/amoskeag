@@ -26,6 +26,9 @@ repository = "https://github.com/durable-oss/amoskeag"
 # Parsing
 nom = "7.1"
 
+# Exact base-10 arithmetic for the Decimal value type
+rust_decimal = { version = "1.42", default-features = false, features = ["std", "maths"] }
+
 # Error handling
 thiserror = "1.0"
 anyhow = "1.0"

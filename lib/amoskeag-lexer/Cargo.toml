@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+rust_decimal.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

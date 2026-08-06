@@ -1,7 +1,7 @@
 //! ipmt function
 
 use super::pmt::pmt;
-use crate::{FunctionError, Value};
+use crate::{numeric_arg, FunctionError, Value};
 
 /// Calculate the interest payment for a given period
 /// ipmt(rate: Number, per: Number, nper: Number, pv: Number, type_: Number) -> Number
@@ -18,100 +18,72 @@ pub fn ipmt(
     pv: &Value,
     type_: &Value,
 ) -> Result<Value, FunctionError> {
-    match (rate, per, nper, pv, type_) {
-        (
-            Value::Number(r),
-            Value::Number(p),
-            Value::Number(n),
-            Value::Number(v),
-            Value::Number(t),
-        ) => {
-            if *p < 1.0 || *p > *n {
-                return Err(FunctionError::ArgumentError {
-                    message: format!("per must be between 1 and {}", *n),
-                });
-            }
+    let (r, kind_r) = numeric_arg(rate)?;
+    let (p, kind_p) = numeric_arg(per)?;
+    let (n, kind_n) = numeric_arg(nper)?;
+    let (v, kind_v) = numeric_arg(pv)?;
+    let (t, kind_t) = numeric_arg(type_)?;
+    let kind = kind_r.join(kind_p).join(kind_n).join(kind_v).join(kind_t);
 
-            if *n <= 0.0 {
-                return Err(FunctionError::ArgumentError {
-                    message: "nper must be greater than 0".to_string(),
-                });
-            }
-
-            if *t != 0.0 && *t != 1.0 {
-                return Err(FunctionError::ArgumentError {
-                    message: "type must be 0 or 1".to_string(),
-                });
-            }
-
-            // Handle zero interest rate case
-            if *r == 0.0 {
-                return Ok(Value::Number(0.0));
-            }
-
-            // Calculate total payment using pmt function
-            let payment = match pmt(
-                &Value::Number(*r),
-                &Value::Number(*n),
-                &Value::Number(*v),
-                &Value::Number(*t),
-            )? {
-                Value::Number(pmt) => pmt,
-                _ => unreachable!(),
-            };
-
-            // For period 1, interest is calculated on the full principal
-            if *p == 1.0 {
-                let interest = -(*v * *r);
-                let adjusted_interest = if *t == 1.0 {
-                    interest / (1.0 + *r)
-                } else {
-                    interest
-                };
-                return Ok(Value::Number(adjusted_interest));
-            }
-
-            // Calculate remaining balance at start of period
-            // Balance = PV * (1+r)^(p-1) - PMT * (((1+r)^(p-1) - 1) / r)
-            // Since PMT is negative in this codebase, adjust the formula
-            let factor = (1.0 + *r).powf(*p - 1.0);
-            let balance = *v * factor + payment * ((factor - 1.0) / *r);
-
-            // Interest for this period
-            let interest = -(balance * *r);
-
-            // For type 1, adjust interest
-            let adjusted_interest = if *t == 1.0 {
-                interest / (1.0 + *r)
-            } else {
-                interest
-            };
-
-            Ok(Value::Number(adjusted_interest))
-        }
-        (Value::Number(_), Value::Number(_), Value::Number(_), Value::Number(_), _) => {
-            Err(FunctionError::TypeError {
-                expected: "Number".to_string(),
-                got: type_.type_name().to_string(),
-            })
-        }
-        (Value::Number(_), Value::Number(_), Value::Number(_), _, _) => {
-            Err(FunctionError::TypeError {
-                expected: "Number".to_string(),
-                got: pv.type_name().to_string(),
-            })
-        }
-        (Value::Number(_), Value::Number(_), _, _, _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: nper.type_name().to_string(),
-        }),
-        (Value::Number(_), _, _, _, _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: per.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: rate.type_name().to_string(),
-        }),
+    if p < 1.0 || p > n {
+        return Err(FunctionError::ArgumentError {
+            message: format!("per must be between 1 and {}", n),
+        });
     }
+
+    if n <= 0.0 {
+        return Err(FunctionError::ArgumentError {
+            message: "nper must be greater than 0".to_string(),
+        });
+    }
+
+    if t != 0.0 && t != 1.0 {
+        return Err(FunctionError::ArgumentError {
+            message: "type must be 0 or 1".to_string(),
+        });
+    }
+
+    // Handle zero interest rate case
+    if r == 0.0 {
+        return kind.wrap(0.0);
+    }
+
+    // Calculate total payment using pmt function
+    // Computed in f64 internally; numeric_value reads the result back
+    // without assuming which representation it came in.
+    let payment = crate::numeric_value(&pmt(
+        &Value::Number(r),
+        &Value::Number(n),
+        &Value::Number(v),
+        &Value::Number(t),
+    )?)?;
+
+    // For period 1, interest is calculated on the full principal
+    if p == 1.0 {
+        let interest = -(v * r);
+        let adjusted_interest = if t == 1.0 {
+            interest / (1.0 + r)
+        } else {
+            interest
+        };
+        return kind.wrap(adjusted_interest);
+    }
+
+    // Calculate remaining balance at start of period
+    // Balance = PV * (1+r)^(p-1) - PMT * (((1+r)^(p-1) - 1) / r)
+    // Since PMT is negative in this codebase, adjust the formula
+    let factor = (1.0 + r).powf(p - 1.0);
+    let balance = v * factor + payment * ((factor - 1.0) / r);
+
+    // Interest for this period
+    let interest = -(balance * r);
+
+    // For type 1, adjust interest
+    let adjusted_interest = if t == 1.0 {
+        interest / (1.0 + r)
+    } else {
+        interest
+    };
+
+    kind.wrap(adjusted_interest)
 }

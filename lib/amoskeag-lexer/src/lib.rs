@@ -10,6 +10,8 @@
 //! - Provides detailed error reporting with line and column information
 //! - Supports string literals with escape sequences
 
+pub use rust_decimal::prelude::ToPrimitive;
+pub use rust_decimal::Decimal;
 use std::fmt;
 use thiserror::Error;
 
@@ -32,6 +34,10 @@ pub enum TokenType {
 
     // Literals
     Number(f64),
+    /// Exact base-10 decimal literal, written with a `d` suffix: `1.50d`.
+    Decimal(Decimal),
+    /// Exact integer literal, e.g. `42`.
+    Integer(i64),
     String(String),
     Identifier(String),
     Symbol(String), // The value after the colon, e.g., :approve -> "approve"
@@ -92,6 +98,8 @@ impl fmt::Display for TokenType {
             TokenType::Or => write!(f, "or"),
             TokenType::Not => write!(f, "not"),
             TokenType::Number(n) => write!(f, "{}", n),
+            TokenType::Decimal(d) => write!(f, "{}d", d),
+            TokenType::Integer(i) => write!(f, "{}", i),
             TokenType::String(s) => write!(f, "\"{}\"", s),
             TokenType::Identifier(s) => write!(f, "{}", s),
             TokenType::Symbol(s) => write!(f, ":{}", s),
@@ -475,10 +483,13 @@ impl Lexer {
             }
         }
 
+        let mut has_fraction = false;
+
         // Check for decimal part
         if let Some('.') = self.peek() {
             if let Some(next) = self.peek_next() {
                 if next.is_ascii_digit() {
+                    has_fraction = true;
                     lexeme.push('.');
                     self.advance();
 
@@ -491,6 +502,47 @@ impl Lexer {
                         }
                     }
                 }
+            }
+        }
+
+        // A trailing `d` marks an exact base-10 decimal literal: 1.50d, 100d.
+        // Only consume it when it is not the start of a longer identifier, so
+        // `2 days` still lexes as a number followed by an identifier.
+        if let Some('d') = self.peek() {
+            let followed_by_ident = self
+                .peek_next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+
+            if !followed_by_ident {
+                self.advance();
+                return match Decimal::from_str_exact(&lexeme) {
+                    Ok(dec) => Ok(Token::new(
+                        TokenType::Decimal(dec),
+                        format!("{}d", lexeme),
+                        start_line,
+                        start_column,
+                    )),
+                    Err(_) => Err(LexError::InvalidNumber {
+                        line: start_line,
+                        column: start_column,
+                    }),
+                };
+            }
+        }
+
+        // A literal with no fractional part is an exact Integer. This matters
+        // for more than precision: Integer promotes cleanly into Decimal, so
+        // `19.99d * 3` works, whereas a Number would be refused as a mixed
+        // binary/decimal operation. Literals that overflow i64 fall back to
+        // Number rather than failing to lex.
+        if !has_fraction {
+            if let Ok(i) = lexeme.parse::<i64>() {
+                return Ok(Token::new(
+                    TokenType::Integer(i),
+                    lexeme,
+                    start_line,
+                    start_column,
+                ));
             }
         }
 
@@ -731,7 +783,7 @@ mod tests {
         let mut lexer = Lexer::new(input);
         let tokens = lexer.tokenize().unwrap();
 
-        assert_eq!(tokens[0].token_type, TokenType::Number(123.0));
+        assert_eq!(tokens[0].token_type, TokenType::Integer(123));
         assert_eq!(tokens[1].token_type, TokenType::Number(45.67));
         assert_eq!(tokens[2].token_type, TokenType::Number(0.5));
     }
@@ -797,7 +849,7 @@ mod tests {
         assert_eq!(tokens[0].token_type, TokenType::Let);
         assert_eq!(tokens[1].token_type, TokenType::Identifier("x".to_string()));
         assert_eq!(tokens[2].token_type, TokenType::Assign);
-        assert_eq!(tokens[3].token_type, TokenType::Number(5.0));
+        assert_eq!(tokens[3].token_type, TokenType::Integer(5));
         assert_eq!(tokens[4].token_type, TokenType::Let);
         assert_eq!(tokens[5].token_type, TokenType::Identifier("y".to_string()));
     }
@@ -825,7 +877,7 @@ mod tests {
             TokenType::Identifier("age".to_string())
         );
         assert_eq!(tokens[4].token_type, TokenType::Greater);
-        assert_eq!(tokens[5].token_type, TokenType::Number(16.0));
+        assert_eq!(tokens[5].token_type, TokenType::Integer(16));
         assert_eq!(
             tokens[6].token_type,
             TokenType::Symbol("continue".to_string())
@@ -948,13 +1000,13 @@ mod tests {
         let mut lexer = Lexer::new(input);
         let tokens = lexer.tokenize().unwrap();
 
-        assert_eq!(tokens[0].token_type, TokenType::Number(0.0));
-        assert_eq!(tokens[1].token_type, TokenType::Number(123.0));
+        assert_eq!(tokens[0].token_type, TokenType::Integer(0));
+        assert_eq!(tokens[1].token_type, TokenType::Integer(123));
         assert_eq!(tokens[2].token_type, TokenType::Number(0.5));
         assert_eq!(tokens[3].token_type, TokenType::Number(123.456));
         // .0 should be tokenized as . and 0
         assert_eq!(tokens[4].token_type, TokenType::Dot);
-        assert_eq!(tokens[5].token_type, TokenType::Number(0.0));
+        assert_eq!(tokens[5].token_type, TokenType::Integer(0));
     }
 
     #[test]

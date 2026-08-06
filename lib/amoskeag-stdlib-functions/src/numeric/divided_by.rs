@@ -2,26 +2,20 @@
 
 use crate::{FunctionError, Value};
 
-/// Divide two numbers (pipe-friendly version of / operator)
-/// divided_by(a: Number, b: Number) -> Number
+/// Divide the first number by the second
+/// divided_by(a, b) -> Number | Integer | Decimal
+///
+/// Delegates to the `divide` operator so the function form and the operator form
+/// share one promotion lattice: Integer stays exact, Integer promotes into
+/// Decimal, and mixing Number with Decimal is refused.
 pub fn divided_by(a: &Value, b: &Value) -> Result<Value, FunctionError> {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            if *y == 0.0 {
-                Err(FunctionError::InvalidOperation {
-                    message: "Division by zero".to_string(),
-                })
-            } else {
-                Ok(Value::Number(x / y))
-            }
+    for v in [a, b] {
+        if !v.is_numeric() {
+            return Err(FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: v.type_name().to_string(),
+            });
         }
-        (Value::Number(_), _) => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: b.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: a.type_name().to_string(),
-        }),
     }
+    amoskeag_stdlib_operators::divide(a, b).map_err(FunctionError::from)
 }

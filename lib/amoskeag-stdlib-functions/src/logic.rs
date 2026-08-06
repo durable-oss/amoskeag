@@ -5,24 +5,22 @@ use crate::{FunctionError, Value};
 /// Choose an element from an array by 1-based index (Excel-style)
 /// choose(index: Number, arr: Array) -> Any
 pub fn choose(index: &Value, array: &Value) -> Result<Value, FunctionError> {
-    match (index, array) {
-        (Value::Number(idx), Value::Array(arr)) => {
-            // 1-based indexing (Excel style)
-            if *idx < 1.0 {
-                return Ok(Value::Nil);
-            }
-            let i = (*idx as usize) - 1;
-            Ok(arr.get(i).cloned().unwrap_or(Value::Nil))
-        }
-        (Value::Number(_), _) => Err(FunctionError::TypeError {
+    // Index literals lex as Integer, so accept any numeric variant.
+    let idx = crate::numeric_value(index)?;
+
+    let Value::Array(arr) = array else {
+        return Err(FunctionError::TypeError {
             expected: "Array".to_string(),
             got: array.type_name().to_string(),
-        }),
-        _ => Err(FunctionError::TypeError {
-            expected: "Number".to_string(),
-            got: index.type_name().to_string(),
-        }),
+        });
+    };
+
+    // 1-based indexing (Excel style)
+    if idx < 1.0 {
+        return Ok(Value::Nil);
     }
+    let i = (idx as usize) - 1;
+    Ok(arr.get(i).cloned().unwrap_or(Value::Nil))
 }
 
 /// Conditional expression: if condition is true, return true_val, else return false_val
@@ -53,8 +51,24 @@ pub fn is_nil(value: &Value) -> Value {
 
 /// Check if a value is a number
 /// is_number(val: Any) -> Boolean
+///
+/// True for all three numeric representations. A rule asking "is this a
+/// number?" means the general question; use `is_decimal` or `is_integer` to
+/// distinguish them.
 pub fn is_number(value: &Value) -> Value {
-    Value::Boolean(matches!(value, Value::Number(_)))
+    Value::Boolean(value.is_numeric())
+}
+
+/// Check if a value is an exact base-10 decimal
+/// is_decimal(val: Any) -> Boolean
+pub fn is_decimal(value: &Value) -> Value {
+    Value::Boolean(matches!(value, Value::Decimal(_)))
+}
+
+/// Check if a value is an exact integer
+/// is_integer(val: Any) -> Boolean
+pub fn is_integer(value: &Value) -> Value {
+    Value::Boolean(matches!(value, Value::Integer(_)))
 }
 
 /// Check if a value is a string

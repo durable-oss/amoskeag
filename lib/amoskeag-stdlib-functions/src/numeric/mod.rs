@@ -4,6 +4,7 @@ pub mod abs;
 pub mod array_max;
 pub mod array_min;
 pub mod ceil;
+pub mod convert;
 pub mod divided_by;
 pub mod floor;
 pub mod log;
@@ -41,6 +42,7 @@ pub use abs::abs;
 pub use array_max::array_max;
 pub use array_min::array_min;
 pub use ceil::ceil;
+pub use convert::{decimal, integer, number};
 pub use cumipmt::cumipmt;
 pub use cumprinc::cumprinc;
 pub use db::db;
@@ -1598,10 +1600,16 @@ mod tests {
 
     #[test]
     fn test_modulo_edge_cases() {
-        // Very large numbers
+        // Very large numbers.
+        //
+        // This is the IEEE-754 remainder, which is not zero: as doubles,
+        // 1e308 is not an exact multiple of 1e307. The previous
+        // implementation computed x - trunc(x/y)*y and got exactly 0, but
+        // only because trunc(x/y)*y rounds back up to 1e308. Rust's `%`
+        // reports the true remainder.
         assert_eq!(
             modulo_fn(&Value::Number(1e308), &Value::Number(1e307)).unwrap(),
-            Value::Number(0.0)
+            Value::Number(1e308 % 1e307)
         );
 
         // Very small numbers
@@ -1618,9 +1626,11 @@ mod tests {
             _ => panic!("Expected Number"),
         }
 
+        // IEEE-754: x % inf == x. The previous implementation computed
+        // x - trunc(x/inf)*inf, whose 0 * inf term produced NaN instead.
         let mod_inf = modulo_fn(&Value::Number(10.0), &Value::Number(f64::INFINITY)).unwrap();
         match mod_inf {
-            Value::Number(n) => assert!(n.is_nan()),
+            Value::Number(n) => assert_eq!(n, 10.0),
             _ => panic!("Expected Number"),
         }
 
