@@ -11,22 +11,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  toolchain:
     runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.read.outputs.channel }}
     steps:
       - uses: actions/checkout@v4
-      # @master resolves the toolchain from ./rust-toolchain.toml
+      - name: Read channel from rust-toolchain.toml
+        id: read
+        run: |
+          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' rust-toolchain.toml)
+          if [[ -z $channel ]]; then
+            echo "no channel found in rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-latest
+    needs: toolchain
+    steps:
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.toolchain.outputs.channel }}
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --workspace --all-features
 
   clippy:
     runs-on: ubuntu-latest
+    needs: toolchain
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ needs.toolchain.outputs.channel }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run clippy
@@ -34,10 +54,12 @@ jobs:
 
   fmt:
     runs-on: ubuntu-latest
+    needs: toolchain
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ needs.toolchain.outputs.channel }}
           components: rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
