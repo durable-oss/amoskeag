@@ -1,0 +1,5 @@
+*.amos
+*.json
+!test/**/*.json
+core
+core.*

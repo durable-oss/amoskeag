@@ -10,6 +10,7 @@ use amoskeag_parser::{BinaryOp, Expr, Parser, UnaryOp};
 use amoskeag_stdlib_functions::FunctionError;
 use amoskeag_stdlib_operators::{OperatorError, Value};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use thiserror::Error;
 
 // Re-export the Value type for convenience
@@ -79,30 +80,71 @@ impl CompiledProgram {
 }
 
 /// The execution context for evaluating an Amoskeag program
+///
+/// Locals form a parent-pointer scope chain rather than a flat map: each `let`
+/// pushes a single binding whose parent is the enclosing scope. Binding is
+/// therefore O(1) in both time and memory regardless of how many bindings are
+/// already in scope.
+///
+/// The earlier design cloned the whole local map and the whole data map on
+/// every binding. Because `let` nests -- the body of each binding is the rest
+/// of the program -- all of those copies stayed live on the evaluation stack
+/// at once, making peak memory quadratic in the number of bindings and
+/// multiplying it again by the size of the values held. A few hundred bindings
+/// of a modest array reached multiple gigabytes from a source file of a few
+/// kilobytes.
+///
+/// Lookup walks the chain from innermost to outermost, so a later binding of
+/// the same name shadows an earlier one, matching the previous `insert`
+/// behaviour.
 pub struct Context {
-    /// Local variable bindings (from let expressions)
-    locals: HashMap<String, Value>,
-    /// The data dictionary (implicit context)
-    data: HashMap<String, Value>,
+    /// The innermost local binding, if any. Each scope points at its parent.
+    locals: Option<Rc<Scope>>,
+    /// The data dictionary (implicit context), shared rather than copied.
+    data: Rc<HashMap<String, Value>>,
+}
+
+/// A single local binding and a pointer to the scope enclosing it.
+struct Scope {
+    name: String,
+    value: Value,
+    parent: Option<Rc<Scope>>,
 }
 
 impl Context {
     /// Create a new context with the given data
     pub fn new(data: HashMap<String, Value>) -> Self {
         Self {
-            locals: HashMap::new(),
-            data,
+            locals: None,
+            data: Rc::new(data),
         }
     }
 
     /// Create a child context with a new local binding
+    ///
+    /// Shares the parent's scope chain and data map instead of copying them,
+    /// so this is O(1) rather than O(size of the environment).
     fn with_local(&self, name: String, value: Value) -> Self {
-        let mut locals = self.locals.clone();
-        locals.insert(name, value);
         Self {
-            locals,
-            data: self.data.clone(),
+            locals: Some(Rc::new(Scope {
+                name,
+                value,
+                parent: self.locals.clone(),
+            })),
+            data: Rc::clone(&self.data),
         }
+    }
+
+    /// Find a local binding by name, innermost first.
+    fn lookup_local(&self, name: &str) -> Option<&Value> {
+        let mut scope = self.locals.as_deref();
+        while let Some(s) = scope {
+            if s.name == name {
+                return Some(&s.value);
+            }
+            scope = s.parent.as_deref();
+        }
+        None
     }
 
     /// Look up a variable in the context
@@ -115,7 +157,7 @@ impl Context {
         debug_assert!(!name.is_empty(), "lookup() called with empty name");
 
         // 1. Check local scope
-        if let Some(value) = self.locals.get(name) {
+        if let Some(value) = self.lookup_local(name) {
             return value.clone();
         }
 
@@ -130,7 +172,26 @@ impl Context {
 
     fn contains(&self, name: &str) -> bool {
         debug_assert!(!name.is_empty(), "contains() called with empty name");
-        self.locals.contains_key(name) || self.data.contains_key(name)
+        self.lookup_local(name).is_some() || self.data.contains_key(name)
+    }
+}
+
+impl Drop for Context {
+    /// Unlink the scope chain iteratively.
+    ///
+    /// The derived drop would recurse once per enclosing scope, so a program
+    /// with many bindings would overflow the stack while tearing its own
+    /// environment down -- reintroducing the crash this type exists to avoid.
+    fn drop(&mut self) {
+        let mut current = self.locals.take();
+        while let Some(scope) = current {
+            // Only the last reference may unlink, otherwise a live child
+            // context still needs the chain intact.
+            match Rc::try_unwrap(scope) {
+                Ok(mut s) => current = s.parent.take(),
+                Err(_) => break,
+            }
+        }
     }
 }
 

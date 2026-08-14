@@ -147,18 +147,58 @@ pub enum ParseError {
 
     #[error("Invalid expression at line {line}, column {column}")]
     InvalidExpression { line: usize, column: usize },
+
+    #[error("Expression nests too deeply (max {max}) at line {line}, column {column}")]
+    NestingTooDeep {
+        max: usize,
+        line: usize,
+        column: usize,
+    },
 }
+
+/// Maximum depth of a parsed expression tree.
+///
+/// The parser is recursive descent, so nesting depth in the source maps
+/// directly onto native stack frames -- and so does every later walk over the
+/// resulting tree (validation, evaluation, transpilation). Without a bound, a
+/// few kilobytes of nested source aborts the process with a stack overflow,
+/// which for an evaluator whose stated purpose is running untrusted input is a
+/// denial of service.
+///
+/// The bound covers tree depth, not just syntactic nesting. A flat
+/// left-associative chain such as `1 + 1 + 1 + ...` parses in a loop but still
+/// folds into a tree one node deep per term, so it reaches the same recursive
+/// walks by a route that contains no nesting a reviewer would notice. Both are
+/// counted here.
+///
+/// The value is chosen with measured headroom. On a default 8 MiB main-thread
+/// stack, evaluation of a left-leaning chain survives about 5 000 levels and
+/// aborts by 10 000, so 1 024 leaves roughly a 5x margin -- enough to absorb
+/// deeper per-frame stack use in debug builds, on other platforms, and in the
+/// transpiler backends, which recurse over the same tree. It also stays far
+/// above real programs: the deepest expression in `examples/` nests under 20
+/// levels.
+///
+/// This mirrors `MAX_JSON_DEPTH` on the data input path, which has always been
+/// bounded.
+pub const MAX_NESTING_DEPTH: usize = 1024;
 
 /// Parser state
 pub struct Parser {
     tokens: Vec<Token>,
     current: usize,
+    /// Current expression nesting depth, bounded by `MAX_NESTING_DEPTH`.
+    depth: usize,
 }
 
 impl Parser {
     /// Create a new parser from a token stream
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, current: 0 }
+        Self {
+            tokens,
+            current: 0,
+            depth: 0,
+        }
     }
 
     /// Parse the token stream into an AST
@@ -168,15 +208,45 @@ impl Parser {
 
     // Recursive descent parser implementation
 
+    /// Run `f` one nesting level deeper, refusing to descend past
+    /// `MAX_NESTING_DEPTH`.
+    ///
+    /// Every production that can recurse into `expression` routes through
+    /// here, so the depth counter tracks actual stack usage rather than any
+    /// single syntactic form.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            let token = self.peek();
+            return Err(ParseError::NestingTooDeep {
+                max: MAX_NESTING_DEPTH,
+                line: token.line,
+                column: token.column,
+            });
+        }
+
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
     fn expression(&mut self) -> Result<Expr, ParseError> {
         // Expression ::= LetExpression | IfExpression | LogicalExpression
-        if self.check(&TokenType::Let) {
-            self.let_expression()
-        } else if self.check(&TokenType::If) {
-            self.if_expression()
-        } else {
-            self.logical_expression()
-        }
+        //
+        // Every recursive production reaches back here, so counting depth at
+        // this one point bounds the whole descent.
+        self.nested(|p| {
+            if p.check(&TokenType::Let) {
+                p.let_expression()
+            } else if p.check(&TokenType::If) {
+                p.if_expression()
+            } else {
+                p.logical_expression()
+            }
+        })
     }
 
     fn let_expression(&mut self) -> Result<Expr, ParseError> {
@@ -282,7 +352,31 @@ impl Parser {
         // PipeExpression ::= AdditiveExpression ( "|" FunctionCall )*
         let mut expr = self.additive_expression()?;
 
+        // Each stage wraps the accumulated expression as an argument, so like
+        // the infix chains this builds one tree level per stage and is bounded
+        // the same way. Depth is borrowed for the length of the chain and
+        // returned on every exit path.
+        let mut chain = 0usize;
+        let outcome = self.fold_pipe(&mut expr, &mut chain);
+        self.depth -= chain;
+
+        outcome.map(|()| expr)
+    }
+
+    /// Fold a run of `|` stages into `expr`.
+    fn fold_pipe(&mut self, expr: &mut Expr, chain: &mut usize) -> Result<(), ParseError> {
         while self.match_token(&TokenType::Pipe) {
+            if self.depth >= MAX_NESTING_DEPTH {
+                let token = self.peek();
+                return Err(ParseError::NestingTooDeep {
+                    max: MAX_NESTING_DEPTH,
+                    line: token.line,
+                    column: token.column,
+                });
+            }
+            self.depth += 1;
+            *chain += 1;
+
             // After pipe, we expect either:
             // 1. An identifier (becomes a function call with expr as first arg)
             // 2. A function call (expr becomes first argument)
@@ -290,17 +384,18 @@ impl Parser {
             let right = self.additive_expression()?;
 
             // Transform pipe into function call
-            expr = match right {
+            let taken = std::mem::replace(expr, Expr::Nil);
+            *expr = match right {
                 Expr::Variable(ref parts) if parts.len() == 1 => {
                     // Simple identifier: x | func => func(x)
                     Expr::FunctionCall {
                         name: parts[0].clone(),
-                        args: vec![expr],
+                        args: vec![taken],
                     }
                 }
                 Expr::FunctionCall { name, mut args } => {
                     // Function call: x | func(a, b) => func(x, a, b)
-                    args.insert(0, expr);
+                    args.insert(0, taken);
                     Expr::FunctionCall { name, args }
                 }
                 _ => {
@@ -312,7 +407,7 @@ impl Parser {
             };
         }
 
-        Ok(expr)
+        Ok(())
     }
 
     fn additive_expression(&mut self) -> Result<Expr, ParseError> {
@@ -406,9 +501,13 @@ impl Parser {
             }
 
             // Unary operators
+            //
+            // These recurse straight back into primary_expression rather than
+            // through expression(), so they carry their own depth guard --
+            // otherwise `not not not ...` would descend unbounded.
             TokenType::Not | TokenType::Bang => {
                 self.advance();
-                let operand = Box::new(self.primary_expression()?);
+                let operand = Box::new(self.nested(Self::primary_expression)?);
                 Ok(Expr::Unary {
                     op: UnaryOp::Not,
                     operand,
@@ -416,7 +515,7 @@ impl Parser {
             }
             TokenType::Minus => {
                 self.advance();
-                let operand = Box::new(self.primary_expression()?);
+                let operand = Box::new(self.nested(Self::primary_expression)?);
                 Ok(Expr::Unary {
                     op: UnaryOp::Negate,
                     operand,
@@ -555,15 +654,59 @@ impl Parser {
     ) -> Result<Expr, ParseError> {
         let mut left = sub_expr(self)?;
 
+        // Chain length is bounded for the same reason nesting is. This loop is
+        // iterative, so parsing a long chain never overflows the parser -- but
+        // left-associative folding still yields a tree one node deep per term,
+        // and the walks over that tree (validation, evaluation, transpilation)
+        // are recursive. A flat `1 + 1 + 1 + ...` would otherwise overflow
+        // their stacks with no nesting in the source to hint at why.
+        //
+        // The count is added to `self.depth` for the duration of the loop
+        // rather than compared against it, so that nesting *inside* a chain
+        // operand -- `1 + (((...))) + 1` -- sees the depth this chain has
+        // already consumed and cannot exceed the ceiling by descending from
+        // partway along it.
+        let mut chain = 0usize;
+        let outcome = self.fold_chain(&mut left, sub_expr, operators, &mut chain);
+
+        // Restore the depth borrowed for this chain now that it is complete.
+        self.depth -= chain;
+
+        outcome.map(|()| left)
+    }
+
+    /// Fold a run of same-precedence infix operators into `left`.
+    ///
+    /// Split out of `binary_op` so the depth borrowed by the chain is returned
+    /// on every exit path, including the error ones.
+    fn fold_chain(
+        &mut self,
+        left: &mut Expr,
+        sub_expr: fn(&mut Self) -> Result<Expr, ParseError>,
+        operators: &[(TokenType, BinaryOp)],
+        chain: &mut usize,
+    ) -> Result<(), ParseError> {
         loop {
             let mut matched = false;
 
             for (token_type, op) in operators {
                 if self.match_token_ref(token_type) {
+                    if self.depth >= MAX_NESTING_DEPTH {
+                        let token = self.peek();
+                        return Err(ParseError::NestingTooDeep {
+                            max: MAX_NESTING_DEPTH,
+                            line: token.line,
+                            column: token.column,
+                        });
+                    }
+                    self.depth += 1;
+                    *chain += 1;
+
                     let right = sub_expr(self)?;
-                    left = Expr::Binary {
+                    let taken = std::mem::replace(left, Expr::Nil);
+                    *left = Expr::Binary {
                         op: *op,
-                        left: Box::new(left),
+                        left: Box::new(taken),
                         right: Box::new(right),
                     };
                     matched = true;
@@ -572,11 +715,9 @@ impl Parser {
             }
 
             if !matched {
-                break;
+                return Ok(());
             }
         }
-
-        Ok(left)
     }
 
     // Token stream helpers

@@ -1,0 +1,32 @@
+# frozen_string_literal: true
+
+require "rake/testtask"
+
+Rake::TestTask.new(:test) do |t|
+  t.libs << "test"
+  t.test_files = FileList["test/test_*.rb"]
+  t.warning = false
+  t.verbose = false
+end
+
+desc "Escalation and sandbox-boundary tests"
+Rake::TestTask.new(:sandbox) do |t|
+  t.libs << "test"
+  t.test_files = FileList["test/test_sandbox_boundaries.rb", "test/test_evaluation_limits.rb"]
+  t.warning = false
+  t.verbose = false
+end
+
+desc "Regression tests for the two fixed denial-of-service findings"
+Rake::TestTask.new(:dos) do |t|
+  t.libs << "test"
+  t.test_files = FileList[
+    "test/test_parser_depth.rb",
+    "test/test_flat_chains.rb",
+    "test/test_memory_amplification.rb"
+  ]
+  t.warning = false
+  t.verbose = false
+end
+
+task default: :test
