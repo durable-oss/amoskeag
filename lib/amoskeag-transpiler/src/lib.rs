@@ -510,4 +510,482 @@ mod tests {
         let result = transpiler.transpile(&expr).unwrap();
         assert!(result.contains("is_truthy"));
     }
+
+    /// Transpile source text and return the single generated `Ok(...)` line,
+    /// without the indentation and the `Ok(` / `)` wrapper.
+    fn body(source: &str) -> String {
+        let expr = amoskeag_parser::parse(source).unwrap();
+        let rust = Transpiler::new().transpile(&expr).unwrap();
+        let line = rust
+            .lines()
+            .find(|l| l.trim_start().starts_with("Ok("))
+            .unwrap()
+            .trim_start();
+        line["Ok(".len()..line.len() - 1].to_string()
+    }
+
+    fn transpile_err(expr: &Expr) -> String {
+        match Transpiler::new().transpile(expr) {
+            Err(TranspileError::UnsupportedExpression(msg)) => msg,
+            other => panic!("expected UnsupportedExpression, got {:?}", other),
+        }
+    }
+
+    const VAR_X: &str =
+        "{let mut current = context.get(\"x\").cloned().unwrap_or(Value::Nil); current}";
+
+    #[test]
+    fn test_transpile_full_output() {
+        let rust = Transpiler::new().transpile(&Expr::Nil).unwrap();
+        assert_eq!(
+            rust,
+            "use amoskeag_stdlib_operators::{Value, *};\n\
+             use amoskeag_stdlib_functions::*;\n\
+             use std::collections::HashMap;\n\
+             \n\
+             pub fn evaluate(context: &HashMap<String, Value>) -> Result<Value, Box<dyn std::error::Error>> {\n    \
+             Ok(Value::Nil)\n\
+             }\n"
+        );
+    }
+
+    #[test]
+    fn test_default_config() {
+        let config = TranspilerConfig::default();
+        assert!(config.type_checking);
+        assert!(config.add_comments);
+        assert_eq!(config.indent, "    ");
+    }
+
+    #[test]
+    fn test_with_config_custom_indent() {
+        let config = TranspilerConfig {
+            indent: "\t".to_string(),
+            ..Default::default()
+        };
+        let rust = Transpiler::with_config(config)
+            .transpile(&Expr::Boolean(false))
+            .unwrap();
+        assert!(rust.contains("\n\tOk(Value::Boolean(false))\n"));
+    }
+
+    #[test]
+    fn test_default_transpiler_matches_new() {
+        let expr = Expr::Integer(7);
+        let a = Transpiler::default().transpile(&expr).unwrap();
+        let b = Transpiler::new().transpile(&expr).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_transpiler_reusable() {
+        let mut transpiler = Transpiler::new();
+        let first = transpiler.transpile(&Expr::Integer(1)).unwrap();
+        let second = transpiler.transpile(&Expr::Integer(1)).unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn test_transpile_literals_exact() {
+        assert_eq!(body("42"), "Value::Integer(42)");
+        assert_eq!(body("3.5"), "Value::Number(3.5)");
+        assert_eq!(
+            body("1.50d"),
+            "Value::Decimal(\"1.50\".parse::<Decimal>().unwrap())"
+        );
+        assert_eq!(body("true"), "Value::Boolean(true)");
+        assert_eq!(body("false"), "Value::Boolean(false)");
+        assert_eq!(body("nil"), "Value::Nil");
+        assert_eq!(body(":approve"), "Value::Symbol(\"approve\".to_string())");
+        assert_eq!(body("\"hello\""), "Value::String(\"hello\".to_string())");
+    }
+
+    #[test]
+    fn test_transpile_negative_integer_literal_ast() {
+        let mut transpiler = Transpiler::new();
+        let rust = transpiler.transpile(&Expr::Integer(-9)).unwrap();
+        assert!(rust.contains("Ok(Value::Integer(-9))"));
+    }
+
+    #[test]
+    fn test_transpile_string_escaping() {
+        assert_eq!(
+            body(r#""a\"b\\c\nd\te\rf""#),
+            r#"Value::String("a\"b\\c\nd\te\rf".to_string())"#
+        );
+    }
+
+    #[test]
+    fn test_transpile_string_unicode() {
+        assert_eq!(
+            body("\"héllo ☃ 😀\""),
+            "Value::String(\"héllo ☃ 😀\".to_string())"
+        );
+    }
+
+    #[test]
+    fn test_transpile_string_control_char_ast() {
+        let mut transpiler = Transpiler::new();
+        let rust = transpiler
+            .transpile(&Expr::String("a\u{1}b".to_string()))
+            .unwrap();
+        assert!(rust.contains(r#"Value::String("a\u{1}b".to_string())"#));
+    }
+
+    #[test]
+    fn test_transpile_symbol_exact() {
+        let mut transpiler = Transpiler::new();
+        let rust = transpiler
+            .transpile(&Expr::Symbol("approve".to_string()))
+            .unwrap();
+        assert!(rust.contains("Ok(Value::Symbol(\"approve\".to_string()))"));
+    }
+
+    #[test]
+    fn test_transpile_array_exact() {
+        assert_eq!(body("[]"), "Value::Array(vec![])");
+        assert_eq!(
+            body("[1, \"a\", [true]]"),
+            "Value::Array(vec![Value::Integer(1), Value::String(\"a\".to_string()), \
+             Value::Array(vec![Value::Boolean(true)])])"
+        );
+    }
+
+    #[test]
+    fn test_transpile_dictionary_exact() {
+        assert_eq!(
+            body("{}"),
+            "{let mut map = HashMap::new(); Value::Dictionary(map)}"
+        );
+        assert_eq!(
+            body(r#"{a: 1, "b c": "x"}"#),
+            "{let mut map = HashMap::new(); \
+             map.insert(\"a\".to_string(), Value::Integer(1)); \
+             map.insert(\"b c\".to_string(), Value::String(\"x\".to_string())); \
+             Value::Dictionary(map)}"
+        );
+    }
+
+    #[test]
+    fn test_transpile_dictionary_key_escaping() {
+        assert_eq!(
+            body(r#"{"a\"b": nil}"#),
+            "{let mut map = HashMap::new(); \
+             map.insert(\"a\\\"b\".to_string(), Value::Nil); \
+             Value::Dictionary(map)}"
+        );
+    }
+
+    #[test]
+    fn test_transpile_simple_variable_exact() {
+        assert_eq!(body("x"), VAR_X);
+    }
+
+    #[test]
+    fn test_transpile_nested_variable_exact() {
+        assert_eq!(
+            body("a.b.c"),
+            "{let mut current = context.get(\"a\").cloned().unwrap_or(Value::Nil); \
+             current = match current { Value::Dictionary(ref map) => map.get(\"b\").cloned().unwrap_or(Value::Nil), _ => Value::Nil }; \
+             current = match current { Value::Dictionary(ref map) => map.get(\"c\").cloned().unwrap_or(Value::Nil), _ => Value::Nil }; \
+             current}"
+        );
+    }
+
+    #[test]
+    fn test_transpile_empty_variable_path() {
+        let mut transpiler = Transpiler::new();
+        let rust = transpiler.transpile(&Expr::Variable(vec![])).unwrap();
+        assert!(rust.contains("Ok(Value::Nil)"));
+    }
+
+    #[test]
+    fn test_transpile_if_exact() {
+        assert_eq!(
+            body("if true then 1 else 2 end"),
+            "{ let cond_value = Value::Boolean(true); \
+             let is_truthy = match cond_value { Value::Boolean(b) => b, Value::Nil => false, _ => true }; \
+             if is_truthy { Value::Integer(1) } else { Value::Integer(2) } }"
+        );
+    }
+
+    #[test]
+    fn test_transpile_nested_if() {
+        let out = body("if a then 1 else if b then 2 else 3 end end");
+        assert_eq!(out.matches("let is_truthy").count(), 2);
+        assert!(out.ends_with(
+            "if is_truthy { Value::Integer(1) } else { { let cond_value = \
+             {let mut current = context.get(\"b\").cloned().unwrap_or(Value::Nil); current}; \
+             let is_truthy = match cond_value { Value::Boolean(b) => b, Value::Nil => false, _ => true }; \
+             if is_truthy { Value::Integer(2) } else { Value::Integer(3) } } } }"
+        ));
+    }
+
+    #[test]
+    fn test_transpile_let_binds_value() {
+        let out = body("let x = 5 in 1");
+        assert_eq!(
+            out,
+            "{ let mut new_context = context.clone(); \
+             new_context.insert(\"x\".to_string(), Value::Integer(5)); \
+             Value::Integer(1) }"
+        );
+    }
+
+    #[test]
+    fn test_transpile_binary_operators_exact() {
+        let cases = [
+            ("1 + 2", "add", true),
+            ("1 - 2", "subtract", true),
+            ("1 * 2", "multiply", true),
+            ("1 / 2", "divide", true),
+            ("1 % 2", "modulo", true),
+            ("1 ^ 2", "power", true),
+            ("1 == 2", "equal", false),
+            ("1 != 2", "not_equal", false),
+            ("1 < 2", "less_than", true),
+            ("1 > 2", "greater_than", true),
+            ("1 <= 2", "less_than_or_equal", true),
+            ("1 >= 2", "greater_than_or_equal", true),
+            ("1 and 2", "logical_and", true),
+            ("1 or 2", "logical_or", true),
+        ];
+        for (source, op_fn, fallible) in cases {
+            let expected = format!(
+                "{}(&Value::Integer(1), &Value::Integer(2)){}",
+                op_fn,
+                if fallible { "?" } else { "" }
+            );
+            assert_eq!(body(source), expected, "source: {}", source);
+        }
+    }
+
+    #[test]
+    fn test_transpile_nested_binary_precedence() {
+        assert_eq!(
+            body("1 + 2 * 3"),
+            "add(&Value::Integer(1), &multiply(&Value::Integer(2), &Value::Integer(3))?)?"
+        );
+    }
+
+    #[test]
+    fn test_transpile_unary_not() {
+        assert_eq!(body("not x"), format!("logical_not(&{})", VAR_X));
+    }
+
+    #[test]
+    fn test_transpile_unary_negate() {
+        assert_eq!(
+            body("-x"),
+            format!(
+                "{{ let val = {}; match val {{ Value::Number(n) => Value::Number(-n), \
+                 _ => return Err(\"Type error: expected Number\".into()) }} }}",
+                VAR_X
+            )
+        );
+    }
+
+    #[test]
+    fn test_transpile_single_arg_stdlib_functions() {
+        let names = [
+            "upcase",
+            "downcase",
+            "capitalize",
+            "strip",
+            "abs",
+            "ceil",
+            "floor",
+            "round",
+            "size",
+            "first",
+            "last",
+            "sum",
+            "avg",
+            "sort",
+            "keys",
+            "values",
+            "reverse",
+            "is_number",
+            "is_string",
+            "is_boolean",
+            "is_nil",
+            "is_array",
+            "is_dictionary",
+        ];
+        for name in names {
+            assert_eq!(
+                body(&format!("{}(x)", name)),
+                format!("{}(&{})?", name, VAR_X),
+                "function: {}",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn test_transpile_multi_arg_stdlib_names_accepted() {
+        // Only the name mapping is asserted here; see the single-arg test for
+        // the exact call shape.
+        let names = [
+            "split",
+            "join",
+            "truncate",
+            "replace",
+            "plus",
+            "minus",
+            "times",
+            "divided_by",
+            "max",
+            "min",
+            "contains",
+            "at",
+            "choose",
+            "if_then_else",
+            "coalesce",
+            "default",
+        ];
+        for name in names {
+            let out = body(&format!("{}(x, 1)", name));
+            assert!(
+                out.starts_with(&format!("{}(&{}", name, VAR_X)),
+                "function: {} -> {}",
+                name,
+                out
+            );
+        }
+        assert!(body("modulo(x, 2)").starts_with(&format!("modulo_fn(&{}", VAR_X)));
+    }
+
+    #[test]
+    fn test_transpile_unknown_function_errors() {
+        let expr = Expr::FunctionCall {
+            name: "mystery".to_string(),
+            args: vec![Expr::Integer(1)],
+        };
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+    }
+
+    #[test]
+    fn test_transpile_unknown_function_error_propagates_from_nested() {
+        let expr = amoskeag_parser::parse("[1, if true then mystery(1) else 2 end]").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+        let expr = amoskeag_parser::parse("{a: mystery(1)}").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+        let expr = amoskeag_parser::parse("let x = mystery(1) in x").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+        let expr = amoskeag_parser::parse("1 + mystery(1)").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+        let expr = amoskeag_parser::parse("not mystery(1)").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+        let expr = amoskeag_parser::parse("upcase(mystery(1))").unwrap();
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+    }
+
+    #[test]
+    fn test_transpile_parsed_pipe_becomes_call() {
+        assert_eq!(body("x | upcase"), format!("upcase(&{})?", VAR_X));
+    }
+
+    fn pipe(left: Expr, right: Expr) -> Expr {
+        Expr::Pipe {
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_into_function_call() {
+        let expr = pipe(
+            Expr::String("hi".to_string()),
+            Expr::FunctionCall {
+                name: "upcase".to_string(),
+                args: vec![],
+            },
+        );
+        let rust = Transpiler::new().transpile(&expr).unwrap();
+        assert!(rust.contains("Ok(upcase(&Value::String(\"hi\".to_string()))?)"));
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_into_modulo_call() {
+        let expr = pipe(
+            Expr::Integer(5),
+            Expr::FunctionCall {
+                name: "modulo".to_string(),
+                args: vec![],
+            },
+        );
+        let rust = Transpiler::new().transpile(&expr).unwrap();
+        assert!(rust.contains("Ok(modulo_fn(&Value::Integer(5))?)"));
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_into_bare_name() {
+        for name in ["upcase", "size", "reverse", "is_nil"] {
+            let expr = pipe(Expr::Integer(1), Expr::Variable(vec![name.to_string()]));
+            let rust = Transpiler::new().transpile(&expr).unwrap();
+            assert!(
+                rust.contains(&format!("Ok({}(&Value::Integer(1))?)", name)),
+                "function: {}",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_unknown_function_call() {
+        let expr = pipe(
+            Expr::Integer(1),
+            Expr::FunctionCall {
+                name: "mystery".to_string(),
+                args: vec![Expr::Integer(2)],
+            },
+        );
+        assert_eq!(transpile_err(&expr), "Unknown function in pipe: mystery");
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_unknown_bare_name() {
+        // Bare-name pipes only accept single-argument functions.
+        let expr = pipe(
+            Expr::Integer(1),
+            Expr::Variable(vec!["truncate".to_string()]),
+        );
+        assert_eq!(transpile_err(&expr), "Unknown function in pipe: truncate");
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_invalid_target() {
+        let expected = "Pipe target must be a function call or function name";
+        let expr = pipe(Expr::Integer(1), Expr::Integer(2));
+        assert_eq!(transpile_err(&expr), expected);
+        let expr = pipe(
+            Expr::Integer(1),
+            Expr::Variable(vec!["a".to_string(), "b".to_string()]),
+        );
+        assert_eq!(transpile_err(&expr), expected);
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_error_in_left_side() {
+        let expr = pipe(
+            Expr::FunctionCall {
+                name: "mystery".to_string(),
+                args: vec![],
+            },
+            Expr::Variable(vec!["upcase".to_string()]),
+        );
+        assert_eq!(transpile_err(&expr), "Unknown function: mystery");
+    }
+
+    #[test]
+    fn test_transpile_error_display() {
+        let err = TranspileError::UnsupportedExpression("x".to_string());
+        assert_eq!(err.to_string(), "Unsupported expression: x");
+        let err = TranspileError::from(std::fmt::Error);
+        assert_eq!(
+            err.to_string(),
+            "Formatting error: an error occurred when formatting an argument"
+        );
+    }
 }

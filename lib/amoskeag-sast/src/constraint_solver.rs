@@ -360,4 +360,502 @@ mod tests {
 
         assert!(matches!(negated, Constraint::NotEqual { .. }));
     }
+
+    fn x() -> String {
+        "x".to_string()
+    }
+
+    fn solution_with(value: f64) -> Solution {
+        let mut solution = Solution::new();
+        solution.assign(x(), value);
+        solution
+    }
+
+    #[test]
+    fn test_is_satisfied_comparisons() {
+        let s = solution_with(5.0);
+        let cases = [
+            (
+                Constraint::Equal {
+                    variable: x(),
+                    value: 5.0,
+                },
+                true,
+            ),
+            (
+                Constraint::Equal {
+                    variable: x(),
+                    value: 4.0,
+                },
+                false,
+            ),
+            (
+                Constraint::NotEqual {
+                    variable: x(),
+                    value: 4.0,
+                },
+                true,
+            ),
+            (
+                Constraint::NotEqual {
+                    variable: x(),
+                    value: 5.0,
+                },
+                false,
+            ),
+            (
+                Constraint::LessThan {
+                    variable: x(),
+                    value: 6.0,
+                },
+                true,
+            ),
+            (
+                Constraint::LessThan {
+                    variable: x(),
+                    value: 5.0,
+                },
+                false,
+            ),
+            (
+                Constraint::GreaterThan {
+                    variable: x(),
+                    value: 4.0,
+                },
+                true,
+            ),
+            (
+                Constraint::GreaterThan {
+                    variable: x(),
+                    value: 5.0,
+                },
+                false,
+            ),
+            (
+                Constraint::LessEqual {
+                    variable: x(),
+                    value: 5.0,
+                },
+                true,
+            ),
+            (
+                Constraint::LessEqual {
+                    variable: x(),
+                    value: 4.0,
+                },
+                false,
+            ),
+            (
+                Constraint::GreaterEqual {
+                    variable: x(),
+                    value: 5.0,
+                },
+                true,
+            ),
+            (
+                Constraint::GreaterEqual {
+                    variable: x(),
+                    value: 6.0,
+                },
+                false,
+            ),
+            (
+                Constraint::InRange {
+                    variable: x(),
+                    min: 5.0,
+                    max: 5.0,
+                },
+                true,
+            ),
+            (
+                Constraint::InRange {
+                    variable: x(),
+                    min: 6.0,
+                    max: 9.0,
+                },
+                false,
+            ),
+        ];
+        for (constraint, expected) in cases {
+            assert_eq!(constraint.is_satisfied(&s), expected, "{:?}", constraint);
+        }
+    }
+
+    #[test]
+    fn test_is_satisfied_unassigned_variable() {
+        let s = Solution::new();
+        assert!(!Constraint::Equal {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(Constraint::NotEqual {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(!Constraint::LessThan {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(!Constraint::GreaterThan {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(!Constraint::LessEqual {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(!Constraint::GreaterEqual {
+            variable: x(),
+            value: 0.0
+        }
+        .is_satisfied(&s));
+        assert!(!Constraint::InRange {
+            variable: x(),
+            min: 0.0,
+            max: 1.0
+        }
+        .is_satisfied(&s));
+    }
+
+    #[test]
+    fn test_is_satisfied_type_constraints_always_true() {
+        let s = Solution::new();
+        assert!(Constraint::IsString { variable: x() }.is_satisfied(&s));
+        assert!(Constraint::IsNumber { variable: x() }.is_satisfied(&s));
+        assert!(Constraint::IsBoolean { variable: x() }.is_satisfied(&s));
+        assert!(Constraint::IsNil { variable: x() }.is_satisfied(&s));
+    }
+
+    #[test]
+    fn test_is_satisfied_and_or() {
+        let s = solution_with(5.0);
+        let gt = Constraint::GreaterThan {
+            variable: x(),
+            value: 1.0,
+        };
+        let lt = Constraint::LessThan {
+            variable: x(),
+            value: 3.0,
+        };
+        assert!(!Constraint::And(vec![gt.clone(), lt.clone()]).is_satisfied(&s));
+        assert!(Constraint::Or(vec![gt.clone(), lt.clone()]).is_satisfied(&s));
+        assert!(Constraint::And(vec![gt.clone()]).is_satisfied(&s));
+        assert!(!Constraint::Or(vec![lt]).is_satisfied(&s));
+        // Empty conjunction is vacuously true, empty disjunction false
+        assert!(Constraint::And(vec![]).is_satisfied(&s));
+        assert!(!Constraint::Or(vec![]).is_satisfied(&s));
+    }
+
+    #[test]
+    fn test_negate_comparisons() {
+        let pairs = [
+            (
+                Constraint::NotEqual {
+                    variable: x(),
+                    value: 1.0,
+                },
+                Constraint::Equal {
+                    variable: x(),
+                    value: 1.0,
+                },
+            ),
+            (
+                Constraint::LessThan {
+                    variable: x(),
+                    value: 1.0,
+                },
+                Constraint::GreaterEqual {
+                    variable: x(),
+                    value: 1.0,
+                },
+            ),
+            (
+                Constraint::GreaterThan {
+                    variable: x(),
+                    value: 1.0,
+                },
+                Constraint::LessEqual {
+                    variable: x(),
+                    value: 1.0,
+                },
+            ),
+            (
+                Constraint::LessEqual {
+                    variable: x(),
+                    value: 1.0,
+                },
+                Constraint::GreaterThan {
+                    variable: x(),
+                    value: 1.0,
+                },
+            ),
+            (
+                Constraint::GreaterEqual {
+                    variable: x(),
+                    value: 1.0,
+                },
+                Constraint::LessThan {
+                    variable: x(),
+                    value: 1.0,
+                },
+            ),
+        ];
+        for (constraint, expected) in pairs {
+            assert_eq!(constraint.negate(), expected);
+        }
+    }
+
+    #[test]
+    fn test_negate_is_complement_for_comparisons() {
+        let constraints = [
+            Constraint::Equal {
+                variable: x(),
+                value: 2.0,
+            },
+            Constraint::NotEqual {
+                variable: x(),
+                value: 2.0,
+            },
+            Constraint::LessThan {
+                variable: x(),
+                value: 2.0,
+            },
+            Constraint::GreaterThan {
+                variable: x(),
+                value: 2.0,
+            },
+            Constraint::LessEqual {
+                variable: x(),
+                value: 2.0,
+            },
+            Constraint::GreaterEqual {
+                variable: x(),
+                value: 2.0,
+            },
+        ];
+        for value in [1.0, 2.0, 3.0] {
+            let s = solution_with(value);
+            for c in &constraints {
+                assert_ne!(
+                    c.is_satisfied(&s),
+                    c.negate().is_satisfied(&s),
+                    "{:?} at {}",
+                    c,
+                    value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_negate_and_or_de_morgan() {
+        let a = Constraint::Equal {
+            variable: x(),
+            value: 1.0,
+        };
+        let b = Constraint::LessThan {
+            variable: "y".to_string(),
+            value: 0.0,
+        };
+        assert_eq!(
+            Constraint::And(vec![a.clone(), b.clone()]).negate(),
+            Constraint::Or(vec![a.negate(), b.negate()])
+        );
+        assert_eq!(
+            Constraint::Or(vec![a.clone(), b.clone()]).negate(),
+            Constraint::And(vec![a.negate(), b.negate()])
+        );
+    }
+
+    #[test]
+    fn test_solution_default_and_assign() {
+        let mut s = Solution::default();
+        assert!(s.satisfies);
+        assert!(s.values.is_empty());
+        s.assign(x(), 1.0);
+        s.assign(x(), 2.0);
+        assert_eq!(s.values.get("x"), Some(&2.0));
+    }
+
+    #[test]
+    fn test_solve_no_constraints() {
+        let solver = ConstraintSolver::default();
+        let solution = solver.solve().unwrap();
+        assert!(solution.satisfies);
+        assert!(solution.values.is_empty());
+    }
+
+    #[test]
+    fn test_solve_each_comparison_heuristic() {
+        let constraints = [
+            Constraint::LessThan {
+                variable: x(),
+                value: 3.0,
+            },
+            Constraint::LessEqual {
+                variable: x(),
+                value: 3.0,
+            },
+            Constraint::GreaterEqual {
+                variable: x(),
+                value: 3.0,
+            },
+            Constraint::GreaterThan {
+                variable: x(),
+                value: -3.0,
+            },
+        ];
+        for constraint in constraints {
+            let mut solver = ConstraintSolver::new();
+            solver.add_constraint(constraint.clone());
+            let solution = solver.solve().unwrap();
+            assert!(solution.satisfies);
+            assert!(constraint.is_satisfied(&solution), "{:?}", constraint);
+        }
+    }
+
+    #[test]
+    fn test_solve_multiple_variables() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::Equal {
+            variable: x(),
+            value: 1.0,
+        });
+        solver.add_constraint(Constraint::GreaterThan {
+            variable: "y".to_string(),
+            value: 10.0,
+        });
+        let solution = solver.solve().unwrap();
+        assert_eq!(solution.values.get("x"), Some(&1.0));
+        assert!(*solution.values.get("y").unwrap() > 10.0);
+    }
+
+    #[test]
+    fn test_solve_compatible_bounds() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::GreaterThan {
+            variable: x(),
+            value: 0.0,
+        });
+        solver.add_constraint(Constraint::LessThan {
+            variable: x(),
+            value: 100.0,
+        });
+        let solution = solver.solve().unwrap();
+        let v = *solution.values.get("x").unwrap();
+        assert!(v > 0.0 && v < 100.0);
+    }
+
+    #[test]
+    fn test_solve_contradiction_returns_none() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::Equal {
+            variable: x(),
+            value: 0.0,
+        });
+        solver.add_constraint(Constraint::NotEqual {
+            variable: x(),
+            value: 0.0,
+        });
+        assert!(solver.solve().is_none());
+
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::GreaterThan {
+            variable: x(),
+            value: 0.0,
+        });
+        solver.add_constraint(Constraint::Equal {
+            variable: x(),
+            value: 0.0,
+        });
+        assert!(solver.solve().is_none());
+    }
+
+    #[test]
+    fn test_solve_falls_back_to_backtracking() {
+        // No direct heuristic for NotEqual: the default 0 fails, backtracking succeeds.
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::NotEqual {
+            variable: x(),
+            value: 0.0,
+        });
+        let solution = solver.solve().unwrap();
+        assert!(solution.satisfies);
+        assert_ne!(*solution.values.get("x").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn test_solve_disjunction() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::Or(vec![
+            Constraint::LessThan {
+                variable: x(),
+                value: -5.0,
+            },
+            Constraint::GreaterThan {
+                variable: x(),
+                value: 5.0,
+            },
+        ]));
+        let solution = solver.solve().unwrap();
+        let v = *solution.values.get("x").unwrap();
+        assert!(!(-5.0..=5.0).contains(&v));
+    }
+
+    #[test]
+    fn test_solve_type_constraint_assigns_variable() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::IsNumber { variable: x() });
+        let solution = solver.solve().unwrap();
+        assert!(solution.satisfies);
+        assert!(solution.values.contains_key("x"));
+    }
+
+    #[test]
+    fn test_extract_variables_from_nested_constraints() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::And(vec![
+            Constraint::IsString {
+                variable: "a".to_string(),
+            },
+            Constraint::Or(vec![
+                Constraint::IsBoolean {
+                    variable: "b".to_string(),
+                },
+                Constraint::IsNil {
+                    variable: "c".to_string(),
+                },
+            ]),
+        ]));
+        solver.add_constraint(Constraint::InRange {
+            variable: "a".to_string(),
+            min: 0.0,
+            max: 1.0,
+        });
+        let mut variables = solver.extract_variables();
+        variables.sort();
+        assert_eq!(variables, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn test_clear() {
+        let mut solver = ConstraintSolver::new();
+        solver.add_constraint(Constraint::Equal {
+            variable: x(),
+            value: 0.0,
+        });
+        solver.add_constraint(Constraint::NotEqual {
+            variable: x(),
+            value: 0.0,
+        });
+        assert!(solver.solve().is_none());
+        solver.clear();
+        let solution = solver.solve().unwrap();
+        assert!(solution.values.is_empty());
+    }
 }

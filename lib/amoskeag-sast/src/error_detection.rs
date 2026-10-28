@@ -566,4 +566,462 @@ mod tests {
             .collect();
         assert_eq!(critical_errors.len(), 0);
     }
+
+    fn detect_source(source: &str, symbols: &[&str]) -> Vec<ProgrammingError> {
+        let mut detector = ErrorDetector::new();
+        let expr = parse(source).unwrap();
+        let ranges = crate::range_analysis::RangeAnalyzer::new().analyze(&expr, &HashMap::new());
+        detector.detect(&expr, symbols, &ranges)
+    }
+
+    fn count(errors: &[ProgrammingError], category: ErrorCategory) -> usize {
+        errors.iter().filter(|e| e.category == category).count()
+    }
+
+    #[test]
+    fn test_zero_literal_helpers() {
+        assert!(is_zero_literal(&Expr::Number(0.0)));
+        assert!(is_zero_literal(&Expr::Integer(0)));
+        assert!(is_zero_literal(&parse("0.00d").unwrap()));
+        assert!(!is_zero_literal(&Expr::Integer(1)));
+        assert!(!is_zero_literal(&parse("0.5d").unwrap()));
+        assert!(!is_zero_literal(&Expr::String("0".to_string())));
+        assert_eq!(numeric_literal(&Expr::Integer(3)), Some(3.0));
+        assert_eq!(numeric_literal(&Expr::Number(1.5)), Some(1.5));
+        assert_eq!(numeric_literal(&parse("2.25d").unwrap()), Some(2.25));
+        assert_eq!(numeric_literal(&Expr::Nil), None);
+        assert_eq!(
+            numeric_literal_pair(&Expr::Integer(1), &Expr::Number(2.0)),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(numeric_literal_pair(&Expr::Integer(1), &Expr::Nil), None);
+    }
+
+    #[test]
+    fn test_division_by_zero_all_literal_forms() {
+        for source in ["10 / 0", "10 / 0.0", "10 / 0d", "10 % 0"] {
+            let errors = detect_source(source, &[]);
+            let div: Vec<_> = errors
+                .iter()
+                .filter(|e| e.category == ErrorCategory::DivisionByZero)
+                .collect();
+            assert_eq!(div.len(), 1, "{}", source);
+            assert_eq!(div[0].severity, ErrorSeverity::Critical);
+        }
+    }
+
+    #[test]
+    fn test_division_by_zero_location_names_operator() {
+        let errors = detect_source("10 / 0", &[]);
+        assert_eq!(errors[0].location.as_deref(), Some("division by zero"));
+        let errors = detect_source("10 % 0", &[]);
+        assert_eq!(errors[0].location.as_deref(), Some("modulo by zero"));
+    }
+
+    #[test]
+    fn test_division_by_non_zero_literal_is_safe() {
+        for source in ["10 / 2", "10 % 3", "10 / 0.5", "0 / 5"] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::DivisionByZero),
+                0,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_division_by_zero_nested_expression() {
+        let errors = detect_source("1 + (2 * (3 / 0))", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+
+        let errors = detect_source("if x > 1 10 / 0 else 1 end", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+    }
+
+    #[test]
+    fn test_potential_division_by_zero_from_let_binding() {
+        let errors = detect_source("let x = 0 in 10 / x", &[]);
+        let div: Vec<_> = errors
+            .iter()
+            .filter(|e| e.category == ErrorCategory::DivisionByZero)
+            .collect();
+        assert_eq!(div.len(), 1);
+        assert_eq!(div[0].severity, ErrorSeverity::Warning);
+        assert!(div[0].message.contains("'x'"));
+    }
+
+    #[test]
+    fn test_potential_division_by_zero_from_range() {
+        let mut detector = ErrorDetector::new();
+        let expr = parse("10 % y").unwrap();
+        let mut ranges = HashMap::new();
+        ranges.insert(
+            "y".to_string(),
+            ValueRange::Range {
+                min: -1.0,
+                max: 1.0,
+            },
+        );
+        let errors = detector.detect(&expr, &[], &ranges);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+    }
+
+    #[test]
+    fn test_no_division_warning_for_safe_variable() {
+        let errors = detect_source("let x = 5 in 10 / x", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 0);
+
+        let errors = detect_source("let s = \"a\" in 10 / s", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 0);
+    }
+
+    #[test]
+    fn test_no_division_warning_for_unknown_variable() {
+        // Unknown inputs have no range entry; the algebraic analyzer reports them.
+        let errors = detect_source("10 / y", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 0);
+    }
+
+    #[test]
+    fn test_no_division_warning_for_non_variable_divisor() {
+        let errors = detect_source("10 / f(x)", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 0);
+    }
+
+    #[test]
+    fn test_overflow_detected() {
+        let big = format!("1{}", "0".repeat(308));
+        for source in [format!("{} * 10", big), format!("{} + {}", big, big)] {
+            let errors = detect_source(&source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::IntegerOverflow),
+                1,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_no_overflow_for_small_values() {
+        for source in ["2 * 3", "2 + 3", "1.5 * 2.5", "x * 1000"] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::IntegerOverflow),
+                0,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_no_overflow_check_for_subtraction() {
+        let big = format!("1{}", "0".repeat(308));
+        let errors = detect_source(&format!("-{} - {}", big, big), &[]);
+        assert_eq!(count(&errors, ErrorCategory::IntegerOverflow), 0);
+    }
+
+    #[test]
+    fn test_float_equality_comparison() {
+        let errors = detect_source("0.00000000000000000001 == 0.00000000000000000002", &[]);
+        assert_eq!(count(&errors, ErrorCategory::TypeMismatch), 1);
+        let errors = detect_source("0.00000000000000000001 != 0.00000000000000000002", &[]);
+        assert_eq!(count(&errors, ErrorCategory::TypeMismatch), 1);
+    }
+
+    #[test]
+    fn test_exact_equality_comparison_is_fine() {
+        for source in ["1.5 == 1.5", "1 == 2", "x == 1.0", "0.1 != 0.2"] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(count(&errors, ErrorCategory::TypeMismatch), 0, "{}", source);
+        }
+    }
+
+    #[test]
+    fn test_double_negation() {
+        let errors = detect_source("--x", &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 1);
+        let errors = detect_source("-x", &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 0);
+        let errors = detect_source("not not x", &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 0);
+    }
+
+    #[test]
+    fn test_undefined_symbol() {
+        let errors = detect_source(":approve", &[]);
+        assert_eq!(count(&errors, ErrorCategory::UndefinedVariable), 1);
+        assert_eq!(errors[0].severity, ErrorSeverity::Warning);
+    }
+
+    #[test]
+    fn test_defined_symbol() {
+        let errors = detect_source(":approve", &["approve"]);
+        assert_eq!(count(&errors, ErrorCategory::UndefinedVariable), 0);
+
+        let errors = detect_source("if x :approve else :deny end", &["approve"]);
+        assert_eq!(count(&errors, ErrorCategory::UndefinedVariable), 1);
+        assert!(errors.iter().any(|e| e.message.contains("'deny'")));
+    }
+
+    #[test]
+    fn test_nested_property_access() {
+        let errors = detect_source("driver.age", &[]);
+        assert_eq!(count(&errors, ErrorCategory::NullDereference), 1);
+        assert_eq!(errors[0].severity, ErrorSeverity::Info);
+
+        let errors = detect_source("driver", &[]);
+        assert_eq!(count(&errors, ErrorCategory::NullDereference), 0);
+    }
+
+    #[test]
+    fn test_large_array_literal() {
+        let large = format!("[{}]", vec!["1"; 1001].join(", "));
+        let errors = detect_source(&large, &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 1);
+
+        let limit = format!("[{}]", vec!["1"; 1000].join(", "));
+        let errors = detect_source(&limit, &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 0);
+    }
+
+    #[test]
+    fn test_array_elements_are_analyzed() {
+        let errors = detect_source("[1, 2 / 0, :sym]", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+        assert_eq!(count(&errors, ErrorCategory::UndefinedVariable), 1);
+    }
+
+    #[test]
+    fn test_large_dictionary_literal() {
+        let entries: Vec<String> = (0..101).map(|i| format!("k{}: {}", i, i)).collect();
+        let errors = detect_source(&format!("{{{}}}", entries.join(", ")), &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 1);
+
+        let entries: Vec<String> = (0..100).map(|i| format!("k{}: {}", i, i)).collect();
+        let errors = detect_source(&format!("{{{}}}", entries.join(", ")), &[]);
+        assert_eq!(count(&errors, ErrorCategory::Complexity), 0);
+    }
+
+    #[test]
+    fn test_duplicate_dictionary_key() {
+        let errors = detect_source("{a: 1, b: 2, a: 3}", &[]);
+        assert_eq!(count(&errors, ErrorCategory::Security), 1);
+        assert!(errors.iter().any(|e| e.message.contains("'a'")));
+
+        let errors = detect_source("{a: 1, b: 2}", &[]);
+        assert_eq!(count(&errors, ErrorCategory::Security), 0);
+    }
+
+    #[test]
+    fn test_dictionary_values_are_analyzed() {
+        let errors = detect_source("{a: 1 / 0}", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+    }
+
+    #[test]
+    fn test_array_index_out_of_bounds() {
+        for source in ["at([1, 2, 3], 3)", "at([], 0)", "at([1], 5.0)"] {
+            let errors = detect_source(source, &[]);
+            let oob: Vec<_> = errors
+                .iter()
+                .filter(|e| e.category == ErrorCategory::ArrayOutOfBounds)
+                .collect();
+            assert_eq!(oob.len(), 1, "{}", source);
+            assert_eq!(oob[0].severity, ErrorSeverity::Critical);
+        }
+    }
+
+    #[test]
+    fn test_array_index_negative_literal_node() {
+        // Built directly: the parser yields `-1` as a unary negation, not a literal.
+        let expr = Expr::FunctionCall {
+            name: "at".to_string(),
+            args: vec![parse("[1, 2, 3]").unwrap(), Expr::Integer(-1)],
+        };
+        let mut detector = ErrorDetector::new();
+        let errors = detector.detect(&expr, &[], &HashMap::new());
+        assert_eq!(count(&errors, ErrorCategory::ArrayOutOfBounds), 1);
+    }
+
+    #[test]
+    fn test_array_index_in_bounds() {
+        for source in [
+            "at([1, 2, 3], 0)",
+            "at([1, 2, 3], 2)",
+            "at(arr, 10)",
+            "at([1, 2], i)",
+            "at([1, 2])",
+        ] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::ArrayOutOfBounds),
+                0,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_divided_by_zero_function() {
+        let errors = detect_source("divided_by(10, 0)", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+
+        let errors = detect_source("x | divided_by(0)", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+    }
+
+    #[test]
+    fn test_divided_by_non_zero_function() {
+        for source in ["divided_by(10, 2)", "divided_by(10, y)", "divided_by(0)"] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::DivisionByZero),
+                0,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_function_arguments_are_analyzed() {
+        let errors = detect_source("round(1 / 0, 2)", &[]);
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+    }
+
+    #[test]
+    fn test_unreachable_constant_conditions() {
+        for (source, message) in [
+            ("if false 1 else 2 end", "always false, then branch"),
+            ("if 1 == 1 1 else 2 end", "always true, else branch"),
+            ("if 1 == 2 1 else 2 end", "always false, then branch"),
+            ("if 1 != 2 1 else 2 end", "always true"),
+            ("if 1 != 1 1 else 2 end", "always false"),
+            ("if 1 < 2 1 else 2 end", "always true"),
+            ("if 2 < 1 1 else 2 end", "always false"),
+            ("if 2 > 1 1 else 2 end", "always true"),
+            ("if 1 > 2 1 else 2 end", "always false"),
+            ("if 1.0 <= 2.0 1 else 2 end", "always true"),
+            ("if 3.0 <= 2.0 1 else 2 end", "always false"),
+            ("if 2.0 >= 1.0 1 else 2 end", "always true"),
+            ("if 1.0 >= 2.0 1 else 2 end", "always false"),
+        ] {
+            let errors = detect_source(source, &[]);
+            let unreachable: Vec<_> = errors
+                .iter()
+                .filter(|e| e.category == ErrorCategory::UnreachableCode)
+                .collect();
+            assert_eq!(unreachable.len(), 1, "{}", source);
+            assert!(
+                unreachable[0].message.contains(message),
+                "{}: {}",
+                source,
+                unreachable[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn test_unreachable_suggestion_names_live_branch() {
+        let errors = detect_source("if false 1 else 2 end", &[]);
+        assert!(errors[0]
+            .suggestion
+            .as_deref()
+            .unwrap()
+            .contains("keep only the else branch"));
+    }
+
+    #[test]
+    fn test_non_constant_conditions() {
+        for source in [
+            "if x 1 else 2 end",
+            "if x > 1 1 else 2 end",
+            "if 1 < x 1 else 2 end",
+            "if x == y 1 else 2 end",
+            "if x != 1 1 else 2 end",
+            "if x < 1 1 else 2 end",
+            "if x <= 1.0 1 else 2 end",
+            "if x >= 1.0 1 else 2 end",
+            "if true and x 1 else 2 end",
+            "if not true 1 else 2 end",
+            "if f() 1 else 2 end",
+        ] {
+            let errors = detect_source(source, &[]);
+            assert_eq!(
+                count(&errors, ErrorCategory::UnreachableCode),
+                0,
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_nested_if_reports_each_constant_condition() {
+        let errors = detect_source("if true if false 1 else 2 end else 3 end", &[]);
+        assert_eq!(count(&errors, ErrorCategory::UnreachableCode), 2);
+    }
+
+    #[test]
+    fn test_used_variable_not_reported() {
+        let errors = detect_source("let x = 5 in let y = x in y", &[]);
+        assert_eq!(count(&errors, ErrorCategory::UnusedVariable), 0);
+    }
+
+    #[test]
+    fn test_unused_variable_reports_each() {
+        let errors = detect_source("let a = 1 in let b = 2 in 3", &[]);
+        assert_eq!(count(&errors, ErrorCategory::UnusedVariable), 2);
+
+        let errors = detect_source("let a = 1 in let b = 2 in a", &[]);
+        let unused: Vec<_> = errors
+            .iter()
+            .filter(|e| e.category == ErrorCategory::UnusedVariable)
+            .collect();
+        assert_eq!(unused.len(), 1);
+        assert!(unused[0].message.contains("'b'"));
+    }
+
+    #[test]
+    fn test_variable_used_in_branch_is_used() {
+        let errors = detect_source("let x = 1 in if y > 0 x else 0 end", &[]);
+        assert_eq!(count(&errors, ErrorCategory::UnusedVariable), 0);
+    }
+
+    #[test]
+    fn test_detector_state_resets_between_runs() {
+        let mut detector = ErrorDetector::default();
+        let expr = parse("let x = 5 in 1 / 0").unwrap();
+        let first = detector.detect(&expr, &[], &HashMap::new());
+        assert_eq!(first.len(), 2);
+
+        let clean = parse("1 + 2").unwrap();
+        let second = detector.detect(&clean, &[], &HashMap::new());
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn test_pipe_node_is_traversed() {
+        // The parser lowers `|` into function calls, so build a Pipe node directly.
+        let expr = Expr::Pipe {
+            left: Box::new(parse("1 / 0").unwrap()),
+            right: Box::new(Expr::Symbol("s".to_string())),
+        };
+        let mut detector = ErrorDetector::new();
+        let errors = detector.detect(&expr, &[], &HashMap::new());
+        assert_eq!(count(&errors, ErrorCategory::DivisionByZero), 1);
+        assert_eq!(count(&errors, ErrorCategory::UndefinedVariable), 1);
+    }
+
+    #[test]
+    fn test_literals_produce_no_errors() {
+        for source in ["1", "1.5", "1.5d", "\"s\"", "true", "nil", "[]", "{}"] {
+            assert!(detect_source(source, &[]).is_empty(), "{}", source);
+        }
+    }
 }

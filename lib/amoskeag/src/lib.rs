@@ -1459,4 +1459,582 @@ mod tests {
         let result = evaluate(&program, &data).unwrap();
         assert_eq!(result, Value::String("Hello".to_string()));
     }
+
+    // ---- Helpers for the expanded suite ----
+
+    fn run(source: &str) -> Result<Value, EvalError> {
+        let program = compile(source, &[]).unwrap();
+        evaluate(&program, &HashMap::new())
+    }
+
+    fn run_with(source: &str, data: &HashMap<String, Value>) -> Result<Value, EvalError> {
+        let program = compile(source, &[]).unwrap();
+        evaluate(&program, data)
+    }
+
+    fn eval_ast(expr: &Expr) -> Result<Value, EvalError> {
+        eval_expr(expr, &Context::new(HashMap::new()))
+    }
+
+    fn string_expr(s: &str) -> Box<Expr> {
+        Box::new(Expr::String(s.to_string()))
+    }
+
+    // ---- Compile errors ----
+
+    #[test]
+    fn test_compile_lexer_error() {
+        match compile("1 @ 2", &[]) {
+            Err(CompileError::LexerError(msg)) => {
+                assert!(msg.contains("Unexpected character '@'"), "{}", msg)
+            }
+            Err(other) => panic!("unexpected error {:?}", other),
+            Ok(_) => panic!("expected lexer error"),
+        }
+        assert!(matches!(
+            compile("\"open", &[]),
+            Err(CompileError::LexerError(_))
+        ));
+    }
+
+    #[test]
+    fn test_compile_parser_error() {
+        assert!(matches!(
+            compile("1 +", &[]),
+            Err(CompileError::ParserError(_))
+        ));
+        assert!(matches!(
+            compile("if true 1 end", &[]),
+            Err(CompileError::ParserError(_))
+        ));
+        assert!(matches!(
+            compile("(1", &[]),
+            Err(CompileError::ParserError(_))
+        ));
+    }
+
+    #[test]
+    fn test_compile_error_display() {
+        let err = compile(":nope", &[]).err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "Symbol 'nope' is not defined in the execution contract"
+        );
+
+        let err = compile("frobnicate(1)", &[]).err().unwrap();
+        assert_eq!(err.to_string(), "Function 'frobnicate' is not defined");
+
+        let err = compile("split('a')", &[]).err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "Function 'split' expects 2 arguments, but 1 were provided"
+        );
+
+        let err = compile("1 @", &[]).err().unwrap();
+        assert!(err.to_string().starts_with("Lexer error: "));
+
+        let err = compile("1 +", &[]).err().unwrap();
+        assert!(err.to_string().starts_with("Parser error: "));
+    }
+
+    #[test]
+    fn test_arity_mismatch_range_formatting() {
+        match compile("round(1, 2, 3)", &[]) {
+            Err(CompileError::ArityMismatch {
+                function,
+                expected,
+                actual,
+            }) => {
+                assert_eq!(function, "round");
+                assert_eq!(expected, "1-2");
+                assert_eq!(actual, 3);
+            }
+            Err(other) => panic!("unexpected error {:?}", other),
+            Ok(_) => panic!("expected arity error"),
+        }
+        assert!(matches!(
+            compile("round()", &[]),
+            Err(CompileError::ArityMismatch { .. })
+        ));
+        assert!(matches!(
+            compile("date_now(1)", &[]),
+            Err(CompileError::ArityMismatch { ref expected, actual: 1, .. }) if expected == "0"
+        ));
+    }
+
+    #[test]
+    fn test_arity_counts_piped_argument() {
+        // The pipe supplies the first argument, so split needs only one more.
+        assert!(compile("'a,b' | split(',')", &[]).is_ok());
+        assert!(matches!(
+            compile("'a,b' | split", &[]),
+            Err(CompileError::ArityMismatch { actual: 1, .. })
+        ));
+        assert!(matches!(
+            compile("'a' | nonexistent", &[]),
+            Err(CompileError::UndefinedFunction { .. })
+        ));
+    }
+
+    #[test]
+    fn test_symbol_validation_in_every_position() {
+        let cases = [
+            "[:x]",
+            "{\"k\": :x}",
+            "size([:x])",
+            "let a = :x in a",
+            "let a = 1 in :x",
+            "if :x then 1 else 2 end",
+            "if true then :x else 2 end",
+            "if true then 1 else :x end",
+            ":x == 1",
+            "1 == :x",
+            "not :x",
+            "-:x",
+            "[:x] | size",
+        ];
+        for source in cases {
+            match compile(source, &[]) {
+                Err(CompileError::UndefinedSymbol { symbol }) => assert_eq!(symbol, "x"),
+                Err(other) => panic!("{}: unexpected error {:?}", source, other),
+                Ok(_) => panic!("{}: expected undefined symbol", source),
+            }
+            assert!(compile(source, &["x"]).is_ok(), "{} should compile", source);
+        }
+    }
+
+    #[test]
+    fn test_compiled_program_ast() {
+        let program = compile("1 + 2", &[]).unwrap();
+        assert!(matches!(
+            program.ast(),
+            Expr::Binary {
+                op: BinaryOp::Add,
+                ..
+            }
+        ));
+    }
+
+    // ---- Evaluation: literals and variables ----
+
+    #[test]
+    fn test_evaluate_literals() {
+        assert_eq!(run("1.5").unwrap(), Value::Number(1.5));
+        assert_eq!(run("1.50d").unwrap().to_string(), "1.50");
+        assert_eq!(run("'s'").unwrap(), Value::String("s".to_string()));
+        assert_eq!(run("true").unwrap(), Value::Boolean(true));
+        assert_eq!(run("false").unwrap(), Value::Boolean(false));
+        assert_eq!(run("nil").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn test_variable_resolution_order() {
+        let mut data = HashMap::new();
+        data.insert("x".to_string(), Value::Integer(1));
+        assert_eq!(run_with("x", &data).unwrap(), Value::Integer(1));
+        assert_eq!(
+            run_with("let x = 2 in x", &data).unwrap(),
+            Value::Integer(2)
+        );
+        assert_eq!(
+            run_with("let y = 3 in x + y", &data).unwrap(),
+            Value::Integer(4)
+        );
+    }
+
+    #[test]
+    fn test_variable_explicit_nil_in_data_is_found() {
+        let mut data = HashMap::new();
+        data.insert("x".to_string(), Value::Nil);
+        assert_eq!(run_with("x", &data).unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn test_dotted_path_through_non_dictionary_is_nil() {
+        let mut data = HashMap::new();
+        data.insert("n".to_string(), Value::Integer(5));
+        data.insert("arr".to_string(), Value::Array(vec![Value::Integer(1)]));
+        assert_eq!(run_with("n.field", &data).unwrap(), Value::Nil);
+        assert_eq!(run_with("arr.first", &data).unwrap(), Value::Nil);
+        assert_eq!(run_with("missing.a", &data).unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn test_dotted_path_on_local_dictionary() {
+        assert_eq!(
+            run("let d = {\"a\": {\"b\": 7}} in d.a.b").unwrap(),
+            Value::Integer(7)
+        );
+        assert_eq!(run("let d = {\"a\": 1} in d.z").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn test_empty_variable_path_is_nil() {
+        assert_eq!(eval_ast(&Expr::Variable(vec![])).unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn test_variable_not_found_display() {
+        let err = run("nope").unwrap_err();
+        assert!(matches!(err, EvalError::VariableNotFound(ref n) if n == "nope"));
+        assert_eq!(err.to_string(), "Variable 'nope' not found");
+    }
+
+    #[test]
+    fn test_let_binding_used_in_array_and_dictionary() {
+        let result = run("let x = 2 in [x, {\"v\": x * 3}]").unwrap();
+        let mut dict = HashMap::new();
+        dict.insert("v".to_string(), Value::Integer(6));
+        assert_eq!(
+            result,
+            Value::Array(vec![Value::Integer(2), Value::Dictionary(dict)])
+        );
+    }
+
+    #[test]
+    fn test_many_let_bindings_do_not_overflow() {
+        // Build a deeply nested let chain through the AST directly so the
+        // parser depth limit is not in play; this exercises Context::drop.
+        let mut expr = Expr::Variable(vec!["v0".to_string()]);
+        for i in (0..5000).rev() {
+            expr = Expr::Let {
+                name: format!("v{}", i),
+                value: Box::new(Expr::Integer(i)),
+                body: Box::new(expr),
+            };
+        }
+        // Evaluate on a thread with a generous stack: evaluation itself is
+        // recursive, but teardown must not add to it.
+        let result = std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || eval_ast(&expr).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(result, Value::Integer(0));
+    }
+
+    // ---- Evaluation: conditionals ----
+
+    #[test]
+    fn test_if_truthiness() {
+        for (cond, expected) in [
+            ("0", "t"),
+            ("''", "t"),
+            ("[]", "t"),
+            ("{}", "t"),
+            ("1.5d", "t"),
+            ("false", "f"),
+            ("nil", "f"),
+        ] {
+            let source = format!("if {} then 't' else 'f' end", cond);
+            assert_eq!(
+                run(&source).unwrap(),
+                Value::String(expected.to_string()),
+                "{}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_if_condition_error_propagates() {
+        assert!(matches!(
+            run("if 1 / 0 then 1 else 2 end"),
+            Err(EvalError::OperatorError(OperatorError::DivisionByZero))
+        ));
+    }
+
+    // ---- Evaluation: operators ----
+
+    #[test]
+    fn test_every_binary_operator() {
+        let cases = [
+            ("7 + 2", Value::Integer(9)),
+            ("7 - 2", Value::Integer(5)),
+            ("7 * 2", Value::Integer(14)),
+            ("7 / 2", Value::Number(3.5)),
+            ("7 % 2", Value::Integer(1)),
+            ("2 ^ 3", Value::Integer(8)),
+            ("1 == 1.0", Value::Boolean(true)),
+            ("1 != 2", Value::Boolean(true)),
+            ("1 < 2", Value::Boolean(true)),
+            ("1 > 2", Value::Boolean(false)),
+            ("2 <= 2", Value::Boolean(true)),
+            ("1 >= 2", Value::Boolean(false)),
+            ("true && false", Value::Boolean(false)),
+            ("false || true", Value::Boolean(true)),
+            ("'a' < 'b'", Value::Boolean(true)),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(run(source).unwrap(), expected, "{}", source);
+        }
+    }
+
+    #[test]
+    fn test_binary_operator_errors_propagate() {
+        let cases = [
+            "1 - 'a'",
+            "1 * nil",
+            "1 / 'a'",
+            "1 % 0",
+            "'a' ^ 2",
+            "1 < 'a'",
+            "1 > nil",
+            "[] <= []",
+            "true >= false",
+            "1.5d + 1.5",
+            "9223372036854775807 + 1",
+        ];
+        for source in cases {
+            assert!(
+                matches!(run(source), Err(EvalError::OperatorError(_))),
+                "expected operator error for {}",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn test_binary_left_error_short_circuits_right() {
+        // The left error is reported even if the right would also fail.
+        let err = run("(1 / 0) + nope").unwrap_err();
+        assert!(matches!(
+            err,
+            EvalError::OperatorError(OperatorError::DivisionByZero)
+        ));
+        let err = run("1 + nope").unwrap_err();
+        assert!(matches!(err, EvalError::VariableNotFound(_)));
+    }
+
+    #[test]
+    fn test_unary_operators_on_every_numeric_kind() {
+        assert_eq!(run("-1.5").unwrap(), Value::Number(-1.5));
+        assert_eq!(run("-1.50d").unwrap().to_string(), "-1.50");
+        assert_eq!(run("-(-3)").unwrap(), Value::Integer(3));
+        assert_eq!(run("!true").unwrap(), Value::Boolean(false));
+        assert_eq!(run("not nil").unwrap(), Value::Boolean(true));
+        assert_eq!(run("not 0").unwrap(), Value::Boolean(false));
+    }
+
+    #[test]
+    fn test_unary_negate_type_errors() {
+        for (source, got) in [
+            ("-'a'", "String"),
+            ("-nil", "Nil"),
+            ("-true", "Boolean"),
+            ("-[1]", "Array"),
+        ] {
+            match run(source) {
+                Err(EvalError::TypeError { expected, got: g }) => {
+                    assert_eq!(expected, "Number");
+                    assert_eq!(g, got);
+                }
+                other => panic!("{}: unexpected {:?}", source, other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_unary_negate_integer_min_overflows() {
+        let expr = Expr::Unary {
+            op: UnaryOp::Negate,
+            operand: Box::new(Expr::Integer(i64::MIN)),
+        };
+        match eval_ast(&expr) {
+            Err(EvalError::TypeError { expected, got }) => {
+                assert_eq!(expected, "Integer within 64-bit range");
+                assert!(got.contains("negation of"));
+            }
+            other => panic!("unexpected {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_unary_operand_error_propagates() {
+        assert!(matches!(
+            run("-(1 / 0)"),
+            Err(EvalError::OperatorError(OperatorError::DivisionByZero))
+        ));
+    }
+
+    // ---- Evaluation: functions ----
+
+    #[test]
+    fn test_round_with_and_without_precision() {
+        assert_eq!(run("round(2.4)").unwrap(), run("round(2.4, 0)").unwrap());
+        let two = run("round(2.71828, 2)").unwrap();
+        assert_eq!(two.as_f64(), Some(2.72));
+    }
+
+    #[test]
+    fn test_function_argument_error_propagates() {
+        assert!(matches!(
+            run("size([1 / 0])"),
+            Err(EvalError::OperatorError(OperatorError::DivisionByZero))
+        ));
+        assert!(matches!(
+            run("upcase(nope)"),
+            Err(EvalError::VariableNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_function_error_display() {
+        let err = run("upcase(1)").unwrap_err();
+        assert!(matches!(err, EvalError::FunctionError(_)));
+        assert!(err.to_string().starts_with("Function error: "));
+    }
+
+    #[test]
+    fn test_operator_error_display_through_eval() {
+        let err = run("1 / 0").unwrap_err();
+        assert_eq!(err.to_string(), "Operator error: Division by zero");
+    }
+
+    #[test]
+    fn test_unknown_function_via_eval_expr() {
+        let expr = Expr::FunctionCall {
+            name: "nonexistent".to_string(),
+            args: vec![],
+        };
+        match eval_ast(&expr) {
+            Err(EvalError::TypeError { expected, got }) => {
+                assert_eq!(expected, "known function");
+                assert_eq!(got, "nonexistent");
+            }
+            other => panic!("unexpected {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_date_now_with_arguments_via_eval_expr() {
+        let expr = Expr::FunctionCall {
+            name: "date_now".to_string(),
+            args: vec![Expr::Integer(1)],
+        };
+        match eval_ast(&expr) {
+            Err(EvalError::TypeError { expected, got }) => {
+                assert_eq!(expected, "0 arguments");
+                assert_eq!(got, "1 arguments");
+            }
+            other => panic!("unexpected {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_type_predicates_and_conversions() {
+        assert_eq!(run("is_decimal(1.5d)").unwrap(), Value::Boolean(true));
+        assert_eq!(run("is_decimal(1.5)").unwrap(), Value::Boolean(false));
+        assert_eq!(run("is_integer(3)").unwrap(), Value::Boolean(true));
+        assert_eq!(run("is_integer(3.0)").unwrap(), Value::Boolean(false));
+        assert_eq!(run("Integer(3)").unwrap(), Value::Integer(3));
+        assert_eq!(run("Number(3)").unwrap(), Value::Number(3.0));
+        assert_eq!(run("Decimal(3)").unwrap().to_string(), "3");
+    }
+
+    // ---- Evaluation: hand-built Pipe nodes ----
+
+    #[test]
+    fn test_pipe_node_into_function_call() {
+        let expr = Expr::Pipe {
+            left: string_expr("a,b"),
+            right: Box::new(Expr::FunctionCall {
+                name: "split".to_string(),
+                args: vec![Expr::String(",".to_string())],
+            }),
+        };
+        assert_eq!(
+            eval_ast(&expr).unwrap(),
+            Value::Array(vec![
+                Value::String("a".to_string()),
+                Value::String("b".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_pipe_node_into_bare_name() {
+        let expr = Expr::Pipe {
+            left: string_expr("abc"),
+            right: Box::new(Expr::Variable(vec!["upcase".to_string()])),
+        };
+        assert_eq!(eval_ast(&expr).unwrap(), Value::String("ABC".to_string()));
+    }
+
+    #[test]
+    fn test_pipe_node_invalid_target() {
+        for right in [
+            Expr::Integer(1),
+            Expr::Variable(vec!["a".to_string(), "b".to_string()]),
+        ] {
+            let expr = Expr::Pipe {
+                left: string_expr("abc"),
+                right: Box::new(right),
+            };
+            match eval_ast(&expr) {
+                Err(EvalError::TypeError { expected, got }) => {
+                    assert_eq!(expected, "function call");
+                    assert_eq!(got, "expression");
+                }
+                other => panic!("unexpected {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_pipe_node_errors_propagate() {
+        let left_err = Expr::Pipe {
+            left: Box::new(Expr::Variable(vec!["missing".to_string()])),
+            right: Box::new(Expr::Variable(vec!["upcase".to_string()])),
+        };
+        assert!(matches!(
+            eval_ast(&left_err),
+            Err(EvalError::VariableNotFound(_))
+        ));
+
+        let arg_err = Expr::Pipe {
+            left: string_expr("a"),
+            right: Box::new(Expr::FunctionCall {
+                name: "split".to_string(),
+                args: vec![Expr::Variable(vec!["missing".to_string()])],
+            }),
+        };
+        assert!(matches!(
+            eval_ast(&arg_err),
+            Err(EvalError::VariableNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_pipe_node_validation() {
+        let expr = Expr::Pipe {
+            left: Box::new(Expr::Symbol("x".to_string())),
+            right: Box::new(Expr::Variable(vec!["upcase".to_string()])),
+        };
+        let empty = HashSet::new();
+        assert!(matches!(
+            validate_ast(&expr, &empty),
+            Err(CompileError::UndefinedSymbol { .. })
+        ));
+        let mut symbols = HashSet::new();
+        symbols.insert("x".to_string());
+        assert!(validate_ast(&expr, &symbols).is_ok());
+    }
+
+    #[test]
+    fn test_eval_error_variant_display() {
+        assert_eq!(
+            EvalError::TypeError {
+                expected: "A".to_string(),
+                got: "B".to_string()
+            }
+            .to_string(),
+            "Type error: expected A, got B"
+        );
+        assert_eq!(
+            EvalError::InvalidDictionaryKey("k".to_string()).to_string(),
+            "Invalid dictionary key: k"
+        );
+    }
 }

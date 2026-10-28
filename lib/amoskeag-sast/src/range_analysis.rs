@@ -435,4 +435,344 @@ mod tests {
             panic!("Expected Range");
         }
     }
+
+    fn range(min: f64, max: f64) -> ValueRange {
+        ValueRange::Range { min, max }
+    }
+
+    fn analyze_source(source: &str) -> ValueRange {
+        let mut analyzer = RangeAnalyzer::new();
+        let expr = parse(source).unwrap();
+        analyzer.analyze_expr(&expr)
+    }
+
+    #[test]
+    fn test_new_collapses_equal_bounds() {
+        assert_eq!(ValueRange::new(3.0, 3.0), ValueRange::Exact(3.0));
+        assert_eq!(ValueRange::new(1.0, 2.0), range(1.0, 2.0));
+    }
+
+    #[test]
+    fn test_contains_zero_any_and_non_numeric() {
+        assert!(ValueRange::Any.contains_zero());
+        assert!(!ValueRange::NonNumeric.contains_zero());
+        assert!(!ValueRange::Exact(0.5).contains_zero());
+        assert!(range(0.0, 3.0).contains_zero());
+        assert!(range(-3.0, 0.0).contains_zero());
+    }
+
+    #[test]
+    fn test_is_positive() {
+        assert!(ValueRange::Exact(1.0).is_positive());
+        assert!(!ValueRange::Exact(0.0).is_positive());
+        assert!(!ValueRange::Exact(-1.0).is_positive());
+        assert!(range(1.0, 5.0).is_positive());
+        assert!(!range(0.0, 5.0).is_positive());
+        assert!(!ValueRange::Any.is_positive());
+        assert!(!ValueRange::NonNumeric.is_positive());
+    }
+
+    #[test]
+    fn test_is_negative() {
+        assert!(ValueRange::Exact(-1.0).is_negative());
+        assert!(!ValueRange::Exact(0.0).is_negative());
+        assert!(!ValueRange::Exact(1.0).is_negative());
+        assert!(range(-5.0, -1.0).is_negative());
+        assert!(!range(-5.0, 0.0).is_negative());
+        assert!(!ValueRange::Any.is_negative());
+        assert!(!ValueRange::NonNumeric.is_negative());
+    }
+
+    #[test]
+    fn test_add_exact_and_range() {
+        assert_eq!(
+            ValueRange::Exact(2.0).add(&range(1.0, 3.0)),
+            range(3.0, 5.0)
+        );
+        assert_eq!(
+            range(1.0, 3.0).add(&ValueRange::Exact(2.0)),
+            range(3.0, 5.0)
+        );
+    }
+
+    #[test]
+    fn test_add_with_unknown_is_any() {
+        assert_eq!(
+            ValueRange::Exact(1.0).add(&ValueRange::Any),
+            ValueRange::Any
+        );
+        assert_eq!(
+            ValueRange::NonNumeric.add(&ValueRange::Exact(1.0)),
+            ValueRange::Any
+        );
+    }
+
+    #[test]
+    fn test_subtract_ranges() {
+        assert_eq!(
+            ValueRange::Exact(10.0).subtract(&ValueRange::Exact(4.0)),
+            ValueRange::Exact(6.0)
+        );
+        assert_eq!(
+            ValueRange::Exact(10.0).subtract(&range(1.0, 3.0)),
+            range(7.0, 9.0)
+        );
+        assert_eq!(
+            range(1.0, 3.0).subtract(&ValueRange::Exact(1.0)),
+            range(0.0, 2.0)
+        );
+        assert_eq!(range(1.0, 5.0).subtract(&range(2.0, 3.0)), range(-2.0, 3.0));
+        assert_eq!(
+            ValueRange::Any.subtract(&ValueRange::Exact(1.0)),
+            ValueRange::Any
+        );
+    }
+
+    #[test]
+    fn test_multiply_ranges() {
+        assert_eq!(
+            ValueRange::Exact(3.0).multiply(&ValueRange::Exact(4.0)),
+            ValueRange::Exact(12.0)
+        );
+        // Negative scalar flips the bounds
+        assert_eq!(
+            ValueRange::Exact(-2.0).multiply(&range(1.0, 3.0)),
+            range(-6.0, -2.0)
+        );
+        assert_eq!(
+            range(1.0, 3.0).multiply(&ValueRange::Exact(2.0)),
+            range(2.0, 6.0)
+        );
+        assert_eq!(
+            range(-2.0, 3.0).multiply(&range(-4.0, 5.0)),
+            range(-12.0, 15.0)
+        );
+        assert_eq!(
+            ValueRange::Any.multiply(&ValueRange::Exact(2.0)),
+            ValueRange::Any
+        );
+    }
+
+    #[test]
+    fn test_divide_by_range_containing_zero_is_any() {
+        assert_eq!(
+            ValueRange::Exact(1.0).divide(&ValueRange::Exact(0.0)),
+            ValueRange::Any
+        );
+        assert_eq!(
+            ValueRange::Exact(1.0).divide(&range(-1.0, 1.0)),
+            ValueRange::Any
+        );
+        assert_eq!(
+            ValueRange::Exact(1.0).divide(&ValueRange::Any),
+            ValueRange::Any
+        );
+    }
+
+    #[test]
+    fn test_divide_non_zero_ranges() {
+        assert_eq!(
+            ValueRange::Exact(10.0).divide(&ValueRange::Exact(4.0)),
+            ValueRange::Exact(2.5)
+        );
+        assert_eq!(
+            ValueRange::Exact(10.0).divide(&range(2.0, 5.0)),
+            range(2.0, 5.0)
+        );
+        assert_eq!(
+            range(2.0, 10.0).divide(&ValueRange::Exact(-2.0)),
+            range(-5.0, -1.0)
+        );
+        assert_eq!(range(2.0, 8.0).divide(&range(1.0, 2.0)), range(1.0, 8.0));
+        assert_eq!(
+            range(-8.0, 8.0).divide(&range(-4.0, -2.0)),
+            range(-4.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn test_divide_non_numeric_is_any() {
+        assert_eq!(
+            ValueRange::NonNumeric.divide(&ValueRange::Exact(2.0)),
+            ValueRange::Any
+        );
+        assert_eq!(
+            ValueRange::Exact(2.0).divide(&ValueRange::NonNumeric),
+            ValueRange::Any
+        );
+    }
+
+    #[test]
+    fn test_negate() {
+        assert_eq!(ValueRange::Exact(3.0).negate(), ValueRange::Exact(-3.0));
+        assert_eq!(range(1.0, 4.0).negate(), range(-4.0, -1.0));
+        assert_eq!(ValueRange::Any.negate(), ValueRange::Any);
+        assert_eq!(ValueRange::NonNumeric.negate(), ValueRange::NonNumeric);
+    }
+
+    #[test]
+    fn test_union() {
+        assert_eq!(
+            ValueRange::Exact(1.0).union(&ValueRange::Exact(1.0)),
+            ValueRange::Exact(1.0)
+        );
+        assert_eq!(
+            ValueRange::Exact(5.0).union(&ValueRange::Exact(1.0)),
+            range(1.0, 5.0)
+        );
+        assert_eq!(
+            ValueRange::Exact(10.0).union(&range(1.0, 5.0)),
+            range(1.0, 10.0)
+        );
+        assert_eq!(
+            range(1.0, 5.0).union(&ValueRange::Exact(-1.0)),
+            range(-1.0, 5.0)
+        );
+        assert_eq!(range(1.0, 5.0).union(&range(3.0, 8.0)), range(1.0, 8.0));
+        assert_eq!(
+            ValueRange::NonNumeric.union(&ValueRange::NonNumeric),
+            ValueRange::NonNumeric
+        );
+        assert_eq!(
+            ValueRange::NonNumeric.union(&ValueRange::Exact(1.0)),
+            ValueRange::Any
+        );
+        assert_eq!(ValueRange::Any.union(&range(1.0, 2.0)), ValueRange::Any);
+    }
+
+    #[test]
+    fn test_analyze_literals() {
+        assert_eq!(analyze_source("2.5"), ValueRange::Exact(2.5));
+        assert_eq!(analyze_source("1.50d"), ValueRange::Exact(1.5));
+        assert_eq!(analyze_source("\"hello\""), ValueRange::NonNumeric);
+        assert_eq!(analyze_source("true"), ValueRange::NonNumeric);
+        assert_eq!(analyze_source(":ok"), ValueRange::NonNumeric);
+        assert_eq!(analyze_source("nil"), ValueRange::NonNumeric);
+    }
+
+    #[test]
+    fn test_analyze_unknown_variable_is_any() {
+        assert_eq!(analyze_source("x"), ValueRange::Any);
+        assert_eq!(analyze_source("driver.age"), ValueRange::Any);
+        assert_eq!(analyze_source("x + 1"), ValueRange::Any);
+    }
+
+    #[test]
+    fn test_analyze_uses_context_ranges() {
+        let mut analyzer = RangeAnalyzer::new();
+        let mut context = HashMap::new();
+        context.insert("driver.age".to_string(), range(16.0, 99.0));
+        analyzer.ranges = context;
+        let expr = parse("driver.age + 1").unwrap();
+        assert_eq!(analyzer.analyze_expr(&expr), range(17.0, 100.0));
+    }
+
+    #[test]
+    fn test_analyze_returns_context_and_let_bindings() {
+        let mut analyzer = RangeAnalyzer::new();
+        let mut context = HashMap::new();
+        context.insert("y".to_string(), range(1.0, 2.0));
+        let expr = parse("let x = 5 in x * y").unwrap();
+        let ranges = analyzer.analyze(&expr, &context);
+        assert_eq!(ranges.get("x"), Some(&ValueRange::Exact(5.0)));
+        assert_eq!(ranges.get("y"), Some(&range(1.0, 2.0)));
+    }
+
+    #[test]
+    fn test_analyze_let_binding_flows_into_body() {
+        assert_eq!(
+            analyze_source("let x = 5 in x * 2"),
+            ValueRange::Exact(10.0)
+        );
+        assert_eq!(
+            analyze_source("let x = 1 in let y = x + 2 in y - x"),
+            ValueRange::Exact(2.0)
+        );
+    }
+
+    #[test]
+    fn test_analyze_if_unions_branches() {
+        assert_eq!(analyze_source("if x > 0 1 else 10 end"), range(1.0, 10.0));
+        assert_eq!(
+            analyze_source("if x > 0 \"a\" else \"b\" end"),
+            ValueRange::NonNumeric
+        );
+        assert_eq!(analyze_source("if x > 0 y else 1 end"), ValueRange::Any);
+    }
+
+    #[test]
+    fn test_analyze_nested_if_in_arithmetic() {
+        assert_eq!(
+            analyze_source("(if c 1 else 3 end) + (if d 10 else 20 end)"),
+            range(11.0, 23.0)
+        );
+    }
+
+    #[test]
+    fn test_analyze_division() {
+        assert_eq!(analyze_source("10 / 4"), ValueRange::Exact(2.5));
+        assert_eq!(analyze_source("10 / 0"), ValueRange::Any);
+        assert_eq!(analyze_source("10 / x"), ValueRange::Any);
+    }
+
+    #[test]
+    fn test_analyze_comparison_and_logic_are_non_numeric() {
+        for source in [
+            "1 == 2", "1 != 2", "1 < 2", "1 > 2", "1 <= 2", "1 >= 2", "a and b", "a or b",
+        ] {
+            assert_eq!(analyze_source(source), ValueRange::NonNumeric, "{}", source);
+        }
+    }
+
+    #[test]
+    fn test_analyze_unary() {
+        assert_eq!(analyze_source("-5"), ValueRange::Exact(-5.0));
+        assert_eq!(analyze_source("--5"), ValueRange::Exact(5.0));
+        assert_eq!(analyze_source("-x"), ValueRange::Any);
+        assert_eq!(analyze_source("not true"), ValueRange::NonNumeric);
+    }
+
+    #[test]
+    fn test_analyze_collections_are_non_numeric() {
+        assert_eq!(analyze_source("[1, 2, 3]"), ValueRange::NonNumeric);
+        assert_eq!(analyze_source("{a: 1, b: 2}"), ValueRange::NonNumeric);
+    }
+
+    #[test]
+    fn test_analyze_collections_record_nested_let_bindings() {
+        let mut analyzer = RangeAnalyzer::new();
+        let expr = parse("[let a = 3 in a, {k: let b = 4 in b}]").unwrap();
+        let ranges = analyzer.analyze(&expr, &HashMap::new());
+        assert_eq!(ranges.get("a"), Some(&ValueRange::Exact(3.0)));
+        assert_eq!(ranges.get("b"), Some(&ValueRange::Exact(4.0)));
+    }
+
+    #[test]
+    fn test_analyze_function_call_is_any() {
+        assert_eq!(analyze_source("round(1.5)"), ValueRange::Any);
+        assert_eq!(analyze_source("x | upcase"), ValueRange::Any);
+
+        let mut analyzer = RangeAnalyzer::new();
+        let expr = parse("max(let a = 2 in a, 3)").unwrap();
+        let ranges = analyzer.analyze(&expr, &HashMap::new());
+        assert_eq!(ranges.get("a"), Some(&ValueRange::Exact(2.0)));
+    }
+
+    #[test]
+    fn test_analyze_pipe_takes_right_range() {
+        // The parser lowers `|` into function calls, so build a Pipe node directly.
+        let expr = Expr::Pipe {
+            left: Box::new(Expr::Integer(1)),
+            right: Box::new(Expr::Integer(7)),
+        };
+        let mut analyzer = RangeAnalyzer::new();
+        assert_eq!(analyzer.analyze_expr(&expr), ValueRange::Exact(7.0));
+    }
+
+    #[test]
+    fn test_default_analyzer() {
+        let mut analyzer = RangeAnalyzer::default();
+        let expr = parse("3").unwrap();
+        assert_eq!(analyzer.analyze_expr(&expr), ValueRange::Exact(3.0));
+    }
 }

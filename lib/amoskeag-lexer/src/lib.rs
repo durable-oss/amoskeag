@@ -1306,4 +1306,842 @@ mod tests {
             TokenType::Identifier("If".to_string())
         );
     }
+
+    // ---- Helpers for the expanded suite ----
+
+    fn types(input: &str) -> Vec<TokenType> {
+        Lexer::new(input)
+            .tokenize()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.token_type)
+            .collect()
+    }
+
+    fn single(input: &str) -> Token {
+        let tokens = Lexer::new(input).tokenize().unwrap();
+        assert_eq!(
+            tokens.len(),
+            2,
+            "expected one token plus EOF for {:?}",
+            input
+        );
+        tokens.into_iter().next().unwrap()
+    }
+
+    fn lex_err(input: &str) -> LexError {
+        match Lexer::new(input).tokenize() {
+            Ok(tokens) => panic!("expected error for {:?}, got {:?}", input, tokens),
+            Err(e) => e,
+        }
+    }
+
+    fn dec(s: &str) -> Decimal {
+        s.parse().unwrap()
+    }
+
+    // ---- Every token kind ----
+
+    #[test]
+    fn test_every_keyword_including_then() {
+        assert_eq!(
+            types("if then else end let in true false nil and or not"),
+            vec![
+                TokenType::If,
+                TokenType::Then,
+                TokenType::Else,
+                TokenType::End,
+                TokenType::Let,
+                TokenType::In,
+                TokenType::True,
+                TokenType::False,
+                TokenType::Nil,
+                TokenType::And,
+                TokenType::Or,
+                TokenType::Not,
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_keyword_prefixes_are_identifiers() {
+        assert_eq!(
+            types("iff ending lets nil_value truthy android"),
+            vec![
+                TokenType::Identifier("iff".to_string()),
+                TokenType::Identifier("ending".to_string()),
+                TokenType::Identifier("lets".to_string()),
+                TokenType::Identifier("nil_value".to_string()),
+                TokenType::Identifier("truthy".to_string()),
+                TokenType::Identifier("android".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_every_punctuation_and_operator() {
+        assert_eq!(
+            types("( ) [ ] { } , . + - * / % ^ | || && = == ! != < <= > >= :"),
+            vec![
+                TokenType::LeftParen,
+                TokenType::RightParen,
+                TokenType::LeftBracket,
+                TokenType::RightBracket,
+                TokenType::LeftBrace,
+                TokenType::RightBrace,
+                TokenType::Comma,
+                TokenType::Dot,
+                TokenType::Plus,
+                TokenType::Minus,
+                TokenType::Star,
+                TokenType::Slash,
+                TokenType::Percent,
+                TokenType::Caret,
+                TokenType::Pipe,
+                TokenType::LogicalOr,
+                TokenType::LogicalAnd,
+                TokenType::Assign,
+                TokenType::Equal,
+                TokenType::Bang,
+                TokenType::NotEqual,
+                TokenType::Less,
+                TokenType::LessEqual,
+                TokenType::Greater,
+                TokenType::GreaterEqual,
+                TokenType::Colon,
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_operators_without_whitespace() {
+        assert_eq!(
+            types("a<=b>=c==d!=e"),
+            vec![
+                TokenType::Identifier("a".to_string()),
+                TokenType::LessEqual,
+                TokenType::Identifier("b".to_string()),
+                TokenType::GreaterEqual,
+                TokenType::Identifier("c".to_string()),
+                TokenType::Equal,
+                TokenType::Identifier("d".to_string()),
+                TokenType::NotEqual,
+                TokenType::Identifier("e".to_string()),
+                TokenType::Eof,
+            ]
+        );
+        // Three '=' lex as '==' then '='.
+        assert_eq!(
+            types("==="),
+            vec![TokenType::Equal, TokenType::Assign, TokenType::Eof]
+        );
+        // Three '|' lex as '||' then '|'.
+        assert_eq!(
+            types("|||"),
+            vec![TokenType::LogicalOr, TokenType::Pipe, TokenType::Eof]
+        );
+    }
+
+    #[test]
+    fn test_operator_lexemes() {
+        for (input, lexeme) in [
+            ("==", "=="),
+            ("!=", "!="),
+            ("<=", "<="),
+            (">=", ">="),
+            ("&&", "&&"),
+            ("||", "||"),
+            ("^", "^"),
+            ("!", "!"),
+        ] {
+            assert_eq!(single(input).lexeme, lexeme);
+        }
+    }
+
+    #[test]
+    fn test_caret_operator() {
+        assert_eq!(
+            types("2^3"),
+            vec![
+                TokenType::Integer(2),
+                TokenType::Caret,
+                TokenType::Integer(3),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_lone_ampersand_is_error() {
+        match lex_err("a & b") {
+            LexError::UnexpectedCharacter {
+                character,
+                line,
+                column,
+            } => {
+                assert_eq!(character, '&');
+                assert_eq!(line, 1);
+                assert_eq!(column, 3);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+        assert!(matches!(
+            lex_err("&"),
+            LexError::UnexpectedCharacter { character: '&', .. }
+        ));
+    }
+
+    #[test]
+    fn test_unexpected_characters() {
+        for (input, expected) in [
+            ("@", '@'),
+            ("$", '$'),
+            ("~", '~'),
+            ("`", '`'),
+            (";", ';'),
+            ("?", '?'),
+        ] {
+            match lex_err(input) {
+                LexError::UnexpectedCharacter { character, .. } => assert_eq!(character, expected),
+                other => panic!("unexpected error {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_non_ascii_identifier_is_error() {
+        match lex_err("café") {
+            LexError::UnexpectedCharacter {
+                character,
+                line,
+                column,
+            } => {
+                assert_eq!(character, 'é');
+                assert_eq!(line, 1);
+                // Columns count characters, not bytes.
+                assert_eq!(column, 4);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+    }
+
+    // ---- Numeric literals ----
+
+    #[test]
+    fn test_integer_literals() {
+        assert_eq!(single("0").token_type, TokenType::Integer(0));
+        assert_eq!(single("007").token_type, TokenType::Integer(7));
+        assert_eq!(single("007").lexeme, "007");
+        assert_eq!(
+            single("9223372036854775807").token_type,
+            TokenType::Integer(i64::MAX)
+        );
+    }
+
+    #[test]
+    fn test_integer_overflow_falls_back_to_number() {
+        let tok = single("9223372036854775808");
+        assert_eq!(tok.token_type, TokenType::Number(9223372036854775808.0));
+        assert_eq!(tok.lexeme, "9223372036854775808");
+    }
+
+    #[test]
+    fn test_negative_number_is_minus_then_literal() {
+        assert_eq!(
+            types("-5"),
+            vec![TokenType::Minus, TokenType::Integer(5), TokenType::Eof]
+        );
+    }
+
+    #[test]
+    fn test_float_literals() {
+        assert_eq!(single("0.0").token_type, TokenType::Number(0.0));
+        assert_eq!(single("12.375").token_type, TokenType::Number(12.375));
+        assert_eq!(single("10.50").lexeme, "10.50");
+    }
+
+    #[test]
+    fn test_float_overflow_is_invalid_number() {
+        let huge = format!("{}.0", "9".repeat(400));
+        match lex_err(&huge) {
+            LexError::InvalidNumber { line, column } => {
+                assert_eq!(line, 1);
+                assert_eq!(column, 1);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+        // An integer literal too large even for f64.
+        assert!(matches!(
+            lex_err(&"9".repeat(400)),
+            LexError::InvalidNumber { .. }
+        ));
+    }
+
+    #[test]
+    fn test_trailing_dot_is_not_fraction() {
+        assert_eq!(
+            types("1."),
+            vec![TokenType::Integer(1), TokenType::Dot, TokenType::Eof]
+        );
+        assert_eq!(
+            types("1.abs"),
+            vec![
+                TokenType::Integer(1),
+                TokenType::Dot,
+                TokenType::Identifier("abs".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_leading_dot_is_not_fraction() {
+        assert_eq!(
+            types(".5"),
+            vec![TokenType::Dot, TokenType::Integer(5), TokenType::Eof]
+        );
+    }
+
+    #[test]
+    fn test_double_dot_number() {
+        assert_eq!(
+            types("1.2.3"),
+            vec![
+                TokenType::Number(1.2),
+                TokenType::Dot,
+                TokenType::Integer(3),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_exponent_notation_not_supported() {
+        assert_eq!(
+            types("1e5"),
+            vec![
+                TokenType::Integer(1),
+                TokenType::Identifier("e5".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_decimal_literals() {
+        let tok = single("1.50d");
+        assert_eq!(tok.token_type, TokenType::Decimal(dec("1.50")));
+        assert_eq!(tok.lexeme, "1.50d");
+        // Scale is preserved.
+        if let TokenType::Decimal(d) = tok.token_type {
+            assert_eq!(d.scale(), 2);
+        }
+
+        let tok = single("100d");
+        assert_eq!(tok.token_type, TokenType::Decimal(dec("100")));
+        assert_eq!(tok.lexeme, "100d");
+
+        assert_eq!(single("0d").token_type, TokenType::Decimal(Decimal::ZERO));
+        assert_eq!(single("0.1d").token_type, TokenType::Decimal(dec("0.1")));
+    }
+
+    #[test]
+    fn test_decimal_suffix_followed_by_punctuation() {
+        assert_eq!(
+            types("1.5d+2d)"),
+            vec![
+                TokenType::Decimal(dec("1.5")),
+                TokenType::Plus,
+                TokenType::Decimal(dec("2")),
+                TokenType::RightParen,
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_number_followed_by_identifier_starting_with_d() {
+        assert_eq!(
+            types("2 days"),
+            vec![
+                TokenType::Integer(2),
+                TokenType::Identifier("days".to_string()),
+                TokenType::Eof,
+            ]
+        );
+        assert_eq!(
+            types("2days"),
+            vec![
+                TokenType::Integer(2),
+                TokenType::Identifier("days".to_string()),
+                TokenType::Eof,
+            ]
+        );
+        assert_eq!(
+            types("1.5d_x"),
+            vec![
+                TokenType::Number(1.5),
+                TokenType::Identifier("d_x".to_string()),
+                TokenType::Eof,
+            ]
+        );
+        assert_eq!(
+            types("3d2"),
+            vec![
+                TokenType::Integer(3),
+                TokenType::Identifier("d2".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_decimal_out_of_range_is_invalid_number() {
+        // One more than Decimal::MAX (2^96 - 1).
+        match lex_err("x + 79228162514264337593543950336d") {
+            LexError::InvalidNumber { line, column } => {
+                assert_eq!(line, 1);
+                assert_eq!(column, 5);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_number_then_identifier_without_space() {
+        assert_eq!(
+            types("12abc"),
+            vec![
+                TokenType::Integer(12),
+                TokenType::Identifier("abc".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    // ---- Strings ----
+
+    #[test]
+    fn test_every_escape_in_both_quote_styles() {
+        assert_eq!(
+            single(r#""a\nb\tc\rd\\e\'f\"g""#).token_type,
+            TokenType::String("a\nb\tc\rd\\e'f\"g".to_string())
+        );
+        assert_eq!(
+            single(r#"'a\nb\tc\rd\\e\'f\"g'"#).token_type,
+            TokenType::String("a\nb\tc\rd\\e'f\"g".to_string())
+        );
+    }
+
+    #[test]
+    fn test_other_quote_inside_string_needs_no_escape() {
+        assert_eq!(
+            single(r#""it's""#).token_type,
+            TokenType::String("it's".to_string())
+        );
+        assert_eq!(
+            single(r#"'say "hi"'"#).token_type,
+            TokenType::String("say \"hi\"".to_string())
+        );
+    }
+
+    #[test]
+    fn test_empty_strings() {
+        let tok = single(r#""""#);
+        assert_eq!(tok.token_type, TokenType::String(String::new()));
+        assert_eq!(tok.lexeme, "\"\"");
+        assert_eq!(single("''").token_type, TokenType::String(String::new()));
+    }
+
+    #[test]
+    fn test_string_lexeme_and_unicode_content() {
+        let tok = single("'héllo ✓'");
+        assert_eq!(tok.token_type, TokenType::String("héllo ✓".to_string()));
+        assert_eq!(tok.lexeme, "'héllo ✓'");
+    }
+
+    #[test]
+    fn test_multiline_string_literal() {
+        let tokens = Lexer::new("\"a\nb\" x").tokenize().unwrap();
+        assert_eq!(tokens[0].token_type, TokenType::String("a\nb".to_string()));
+        assert_eq!(tokens[0].line, 1);
+        assert_eq!(tokens[1].line, 2);
+        assert_eq!(tokens[1].column, 4);
+    }
+
+    #[test]
+    fn test_unterminated_string_reports_start_position() {
+        match lex_err("x = \n  \"abc") {
+            LexError::UnterminatedString { line, column } => {
+                assert_eq!(line, 2);
+                assert_eq!(column, 3);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+        assert!(matches!(
+            lex_err("'abc\""),
+            LexError::UnterminatedString { line: 1, column: 1 }
+        ));
+    }
+
+    #[test]
+    fn test_unterminated_string_after_escaped_quote() {
+        assert!(matches!(
+            lex_err(r#""abc\""#),
+            LexError::UnterminatedString { line: 1, column: 1 }
+        ));
+    }
+
+    #[test]
+    fn test_string_ending_in_backslash_is_unterminated() {
+        assert!(matches!(
+            lex_err("\"abc\\"),
+            LexError::UnterminatedString { line: 1, column: 1 }
+        ));
+    }
+
+    #[test]
+    fn test_invalid_escape_position() {
+        match lex_err(r#"  "ab\q""#) {
+            LexError::InvalidEscape {
+                sequence,
+                line,
+                column,
+            } => {
+                assert_eq!(sequence, 'q');
+                assert_eq!(line, 1);
+                assert_eq!(column, 7);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+        assert!(matches!(
+            lex_err(r#"'\0'"#),
+            LexError::InvalidEscape { sequence: '0', .. }
+        ));
+    }
+
+    // ---- Symbols ----
+
+    #[test]
+    fn test_symbol_lexemes_and_forms() {
+        let tok = single(":approve_all2");
+        assert_eq!(
+            tok.token_type,
+            TokenType::Symbol("approve_all2".to_string())
+        );
+        assert_eq!(tok.lexeme, ":approve_all2");
+
+        let tok = single(":_private");
+        assert_eq!(tok.token_type, TokenType::Symbol("_private".to_string()));
+
+        let tok = single(":'single quoted'");
+        assert_eq!(
+            tok.token_type,
+            TokenType::Symbol("single quoted".to_string())
+        );
+        assert_eq!(tok.lexeme, ":'single quoted'");
+
+        let tok = single(r#":"""#);
+        assert_eq!(tok.token_type, TokenType::Symbol(String::new()));
+    }
+
+    #[test]
+    fn test_keyword_as_symbol() {
+        assert_eq!(
+            single(":if").token_type,
+            TokenType::Symbol("if".to_string())
+        );
+        assert_eq!(
+            single(":nil").token_type,
+            TokenType::Symbol("nil".to_string())
+        );
+    }
+
+    #[test]
+    fn test_quoted_symbol_escapes() {
+        assert_eq!(
+            single(r#":"a\nb\tc\rd\\e\'f\"g""#).token_type,
+            TokenType::Symbol("a\nb\tc\rd\\e'f\"g".to_string())
+        );
+    }
+
+    #[test]
+    fn test_quoted_symbol_invalid_escape() {
+        match lex_err(r#":"a\zb""#) {
+            LexError::InvalidEscape {
+                sequence,
+                line,
+                column,
+            } => {
+                assert_eq!(sequence, 'z');
+                assert_eq!(line, 1);
+                assert_eq!(column, 5);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_quoted_symbol_unterminated() {
+        assert!(matches!(
+            lex_err(r#"x :"abc"#),
+            LexError::UnterminatedString { line: 1, column: 3 }
+        ));
+        assert!(matches!(
+            lex_err(":'abc\\"),
+            LexError::UnterminatedString { line: 1, column: 1 }
+        ));
+    }
+
+    #[test]
+    fn test_colon_followed_by_non_identifier() {
+        assert_eq!(
+            types(":1"),
+            vec![TokenType::Colon, TokenType::Integer(1), TokenType::Eof]
+        );
+        assert_eq!(
+            types(": a"),
+            vec![
+                TokenType::Colon,
+                TokenType::Identifier("a".to_string()),
+                TokenType::Eof,
+            ]
+        );
+        assert_eq!(types(":"), vec![TokenType::Colon, TokenType::Eof]);
+        assert_eq!(
+            types("::a"),
+            vec![
+                TokenType::Colon,
+                TokenType::Symbol("a".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_symbol_stops_at_dot() {
+        assert_eq!(
+            types(":a.b"),
+            vec![
+                TokenType::Symbol("a".to_string()),
+                TokenType::Dot,
+                TokenType::Identifier("b".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    // ---- Brace identifiers ----
+
+    #[test]
+    fn test_brace_identifier_lexeme_keeps_padding() {
+        let tok = single("{  my var }");
+        assert_eq!(tok.token_type, TokenType::Identifier("my var".to_string()));
+        assert_eq!(tok.lexeme, "{  my var }");
+    }
+
+    #[test]
+    fn test_whitespace_only_braces_are_dictionary() {
+        assert_eq!(
+            types("{   }"),
+            vec![TokenType::LeftBrace, TokenType::RightBrace, TokenType::Eof]
+        );
+    }
+
+    #[test]
+    fn test_brace_with_quote_is_dictionary() {
+        assert_eq!(
+            types("{\"a\"}"),
+            vec![
+                TokenType::LeftBrace,
+                TokenType::String("a".to_string()),
+                TokenType::RightBrace,
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unclosed_brace_is_left_brace() {
+        assert_eq!(
+            types("{ a"),
+            vec![
+                TokenType::LeftBrace,
+                TokenType::Identifier("a".to_string()),
+                TokenType::Eof,
+            ]
+        );
+    }
+
+    // ---- Comments and whitespace ----
+
+    #[test]
+    fn test_comment_at_end_without_newline() {
+        assert_eq!(
+            types("1 # trailing"),
+            vec![TokenType::Integer(1), TokenType::Eof]
+        );
+        assert_eq!(types("# only a comment"), vec![TokenType::Eof]);
+    }
+
+    #[test]
+    fn test_comment_markers_inside_strings_are_kept() {
+        assert_eq!(
+            single("\"# not a comment\"").token_type,
+            TokenType::String("# not a comment".to_string())
+        );
+    }
+
+    #[test]
+    fn test_whitespace_only_input() {
+        let tokens = Lexer::new(" \t\r\n \n").tokenize().unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].token_type, TokenType::Eof);
+        assert_eq!(tokens[0].line, 3);
+        assert_eq!(tokens[0].column, 1);
+    }
+
+    #[test]
+    fn test_crlf_line_endings() {
+        let tokens = Lexer::new("a\r\nb").tokenize().unwrap();
+        assert_eq!(tokens[1].token_type, TokenType::Identifier("b".to_string()));
+        assert_eq!(tokens[1].line, 2);
+        assert_eq!(tokens[1].column, 1);
+    }
+
+    #[test]
+    fn test_positions_after_comment_and_tabs() {
+        let tokens = Lexer::new("# c\n\tx  +\n  :ok").tokenize().unwrap();
+        assert_eq!((tokens[0].line, tokens[0].column), (2, 2));
+        assert_eq!((tokens[1].line, tokens[1].column), (2, 5));
+        assert_eq!((tokens[2].line, tokens[2].column), (3, 3));
+        assert_eq!((tokens[3].line, tokens[3].column), (3, 6));
+        assert_eq!(tokens[3].token_type, TokenType::Eof);
+    }
+
+    #[test]
+    fn test_error_position_on_later_line() {
+        match lex_err("a\nb\n   @") {
+            LexError::UnexpectedCharacter { line, column, .. } => {
+                assert_eq!(line, 3);
+                assert_eq!(column, 4);
+            }
+            other => panic!("unexpected error {:?}", other),
+        }
+    }
+
+    // ---- next_token ----
+
+    #[test]
+    fn test_next_token_repeats_eof() {
+        let mut lexer = Lexer::new("x");
+        assert_eq!(
+            lexer.next_token().unwrap().token_type,
+            TokenType::Identifier("x".to_string())
+        );
+        assert_eq!(lexer.next_token().unwrap().token_type, TokenType::Eof);
+        assert_eq!(lexer.next_token().unwrap().token_type, TokenType::Eof);
+    }
+
+    #[test]
+    fn test_token_new() {
+        let tok = Token::new(TokenType::Plus, "+".to_string(), 3, 7);
+        assert_eq!(tok.token_type, TokenType::Plus);
+        assert_eq!(tok.lexeme, "+");
+        assert_eq!(tok.line, 3);
+        assert_eq!(tok.column, 7);
+    }
+
+    // ---- Display ----
+
+    #[test]
+    fn test_token_type_display() {
+        let cases: Vec<(TokenType, &str)> = vec![
+            (TokenType::If, "if"),
+            (TokenType::Then, "then"),
+            (TokenType::Else, "else"),
+            (TokenType::End, "end"),
+            (TokenType::Let, "let"),
+            (TokenType::In, "in"),
+            (TokenType::True, "true"),
+            (TokenType::False, "false"),
+            (TokenType::Nil, "nil"),
+            (TokenType::And, "and"),
+            (TokenType::Or, "or"),
+            (TokenType::Not, "not"),
+            (TokenType::Number(1.5), "1.5"),
+            (TokenType::Decimal(dec("1.50")), "1.50d"),
+            (TokenType::Integer(42), "42"),
+            (TokenType::String("s".to_string()), "\"s\""),
+            (TokenType::Identifier("id".to_string()), "id"),
+            (TokenType::Symbol("sym".to_string()), ":sym"),
+            (TokenType::Plus, "+"),
+            (TokenType::Minus, "-"),
+            (TokenType::Star, "*"),
+            (TokenType::Slash, "/"),
+            (TokenType::Percent, "%"),
+            (TokenType::Caret, "^"),
+            (TokenType::Pipe, "|"),
+            (TokenType::Dot, "."),
+            (TokenType::Bang, "!"),
+            (TokenType::Equal, "=="),
+            (TokenType::NotEqual, "!="),
+            (TokenType::Less, "<"),
+            (TokenType::Greater, ">"),
+            (TokenType::LessEqual, "<="),
+            (TokenType::GreaterEqual, ">="),
+            (TokenType::LogicalAnd, "&&"),
+            (TokenType::LogicalOr, "||"),
+            (TokenType::Assign, "="),
+            (TokenType::LeftParen, "("),
+            (TokenType::RightParen, ")"),
+            (TokenType::LeftBracket, "["),
+            (TokenType::RightBracket, "]"),
+            (TokenType::LeftBrace, "{"),
+            (TokenType::RightBrace, "}"),
+            (TokenType::Comma, ","),
+            (TokenType::Colon, ":"),
+            (TokenType::Eof, "EOF"),
+        ];
+        for (tt, expected) in cases {
+            assert_eq!(tt.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn test_lex_error_display() {
+        assert_eq!(
+            LexError::UnexpectedCharacter {
+                character: '@',
+                line: 1,
+                column: 2
+            }
+            .to_string(),
+            "Unexpected character '@' at line 1, column 2"
+        );
+        assert_eq!(
+            LexError::UnterminatedString { line: 3, column: 4 }.to_string(),
+            "Unterminated string at line 3, column 4"
+        );
+        assert_eq!(
+            LexError::UnterminatedBraceIdentifier { line: 5, column: 6 }.to_string(),
+            "Unterminated brace identifier at line 5, column 6"
+        );
+        assert_eq!(
+            LexError::InvalidNumber { line: 7, column: 8 }.to_string(),
+            "Invalid number format at line 7, column 8"
+        );
+        assert_eq!(
+            LexError::InvalidEscape {
+                sequence: 'q',
+                line: 9,
+                column: 10
+            }
+            .to_string(),
+            "Invalid escape sequence '\\q' at line 9, column 10"
+        );
+    }
 }

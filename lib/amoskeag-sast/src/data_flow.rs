@@ -438,4 +438,350 @@ mod tests {
             .iter()
             .any(|n| matches!(n.node_type, DataFlowNodeType::Branch)));
     }
+
+    fn analyze_source(source: &str) -> DataFlowGraph {
+        let mut analyzer = DataFlowAnalyzer::new();
+        analyzer.analyze(&parse(source).unwrap())
+    }
+
+    fn count_type(graph: &DataFlowGraph, node_type: DataFlowNodeType) -> usize {
+        graph
+            .nodes
+            .iter()
+            .filter(|n| n.node_type == node_type)
+            .count()
+    }
+
+    fn set(vars: &[&str]) -> HashSet<String> {
+        vars.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn test_graph_add_nodes_and_edges() {
+        let mut graph = DataFlowGraph::default();
+        let a = graph.add_node(DataFlowNodeType::Entry);
+        let b = graph.add_node(DataFlowNodeType::Exit);
+        assert_eq!((a, b), (0, 1));
+        assert_eq!(graph.nodes[b].id, 1);
+        graph.add_edge(a, b);
+        assert_eq!(graph.edges, vec![(0, 1)]);
+    }
+
+    #[test]
+    fn test_graph_definitions_and_uses() {
+        let mut graph = DataFlowGraph::new();
+        let n = graph.add_node(DataFlowNodeType::Definition);
+        graph.add_definition(n, "x".to_string());
+        graph.add_use(n, "y".to_string());
+        assert_eq!(graph.nodes[n].defines, set(&["x"]));
+        assert_eq!(graph.nodes[n].uses, set(&["y"]));
+        assert_eq!(graph.definitions.get("x"), Some(&vec![n]));
+        assert_eq!(graph.uses.get("y"), Some(&vec![n]));
+    }
+
+    #[test]
+    fn test_graph_records_for_missing_node() {
+        let mut graph = DataFlowGraph::new();
+        graph.add_definition(42, "x".to_string());
+        graph.add_use(43, "y".to_string());
+        assert!(graph.nodes.is_empty());
+        assert_eq!(graph.definitions.get("x"), Some(&vec![42]));
+        assert_eq!(graph.uses.get("y"), Some(&vec![43]));
+    }
+
+    #[test]
+    fn test_can_reach() {
+        let mut graph = DataFlowGraph::new();
+        for _ in 0..4 {
+            graph.add_node(DataFlowNodeType::Expression);
+        }
+        graph.add_edge(0, 1);
+        graph.add_edge(1, 2);
+        assert!(graph.can_reach(0, 0));
+        assert!(graph.can_reach(0, 2));
+        assert!(!graph.can_reach(2, 0));
+        assert!(!graph.can_reach(0, 3));
+    }
+
+    #[test]
+    fn test_can_reach_with_cycle_terminates() {
+        let mut graph = DataFlowGraph::new();
+        for _ in 0..3 {
+            graph.add_node(DataFlowNodeType::Expression);
+        }
+        graph.add_edge(0, 1);
+        graph.add_edge(1, 0);
+        assert!(graph.can_reach(1, 0));
+        assert!(!graph.can_reach(0, 2));
+    }
+
+    #[test]
+    fn test_reaching_definitions() {
+        let mut graph = DataFlowGraph::new();
+        let d1 = graph.add_node(DataFlowNodeType::Definition);
+        let d2 = graph.add_node(DataFlowNodeType::Definition);
+        let u = graph.add_node(DataFlowNodeType::Use);
+        graph.add_definition(d1, "x".to_string());
+        graph.add_definition(d2, "x".to_string());
+        graph.add_use(u, "x".to_string());
+        graph.add_edge(d1, u);
+        assert_eq!(graph.reaching_definitions(u, "x"), vec![d1]);
+        assert!(graph.reaching_definitions(u, "y").is_empty());
+    }
+
+    #[test]
+    fn test_compute_liveness_hand_built() {
+        // 0: def x -> 1: use x, def y -> 2: use y
+        let mut graph = DataFlowGraph::new();
+        let n0 = graph.add_node(DataFlowNodeType::Definition);
+        let n1 = graph.add_node(DataFlowNodeType::Use);
+        let n2 = graph.add_node(DataFlowNodeType::Use);
+        graph.add_definition(n0, "x".to_string());
+        graph.add_use(n1, "x".to_string());
+        graph.add_definition(n1, "y".to_string());
+        graph.add_use(n2, "y".to_string());
+        graph.add_edge(n0, n1);
+        graph.add_edge(n1, n2);
+        graph.compute_liveness();
+        assert_eq!(graph.nodes[n0].live_out, set(&["x"]));
+        assert_eq!(graph.nodes[n1].live_out, set(&["y"]));
+        assert!(graph.nodes[n2].live_out.is_empty());
+    }
+
+    #[test]
+    fn test_compute_liveness_propagates_through_passthrough() {
+        // 0 -> 1 -> 2(use z): z is live after both 0 and 1
+        let mut graph = DataFlowGraph::new();
+        for _ in 0..3 {
+            graph.add_node(DataFlowNodeType::Expression);
+        }
+        graph.add_use(2, "z".to_string());
+        graph.add_edge(0, 1);
+        graph.add_edge(1, 2);
+        graph.compute_liveness();
+        assert_eq!(graph.nodes[0].live_out, set(&["z"]));
+        assert_eq!(graph.nodes[1].live_out, set(&["z"]));
+    }
+
+    #[test]
+    fn test_compute_liveness_killed_by_redefinition() {
+        // 0 -> 1(def z) -> 2(use z): z is not live after 0
+        let mut graph = DataFlowGraph::new();
+        for _ in 0..3 {
+            graph.add_node(DataFlowNodeType::Expression);
+        }
+        graph.add_definition(1, "z".to_string());
+        graph.add_use(2, "z".to_string());
+        graph.add_edge(0, 1);
+        graph.add_edge(1, 2);
+        graph.compute_liveness();
+        assert!(graph.nodes[0].live_out.is_empty());
+        assert_eq!(graph.nodes[1].live_out, set(&["z"]));
+    }
+
+    #[test]
+    fn test_literal_has_only_entry_and_exit() {
+        for source in ["1", "1.5", "1.5d", "\"s\"", "true", "nil", ":sym"] {
+            let graph = analyze_source(source);
+            assert_eq!(graph.nodes.len(), 2, "{}", source);
+            assert!(graph.edges.is_empty(), "{}", source);
+            assert_eq!(graph.nodes[0].node_type, DataFlowNodeType::Entry);
+            assert_eq!(graph.nodes[1].node_type, DataFlowNodeType::Exit);
+        }
+    }
+
+    #[test]
+    fn test_variable_use_connects_entry_and_exit() {
+        let graph = analyze_source("driver.age");
+        assert_eq!(count_type(&graph, DataFlowNodeType::Use), 1);
+        assert!(graph.uses.contains_key("driver.age"));
+        assert!(graph.can_reach(0, 1));
+    }
+
+    #[test]
+    fn test_let_definition_reaches_direct_use() {
+        let graph = analyze_source("let x = 5 in x");
+        let def = graph.definitions["x"][0];
+        let use_node = graph.uses["x"][0];
+        assert_eq!(graph.reaching_definitions(use_node, "x"), vec![def]);
+        assert_eq!(graph.nodes[def].live_out, set(&["x"]));
+    }
+
+    #[test]
+    fn test_let_value_flows_into_definition() {
+        let graph = analyze_source("let x = y in x");
+        let y_use = graph.uses["y"][0];
+        let def = graph.definitions["x"][0];
+        assert!(graph.edges.contains(&(y_use, def)));
+        assert!(graph.can_reach(0, 1));
+    }
+
+    #[test]
+    fn test_unused_let_definition_is_not_live() {
+        let graph = analyze_source("let x = 5 in 10");
+        let def = graph.definitions["x"][0];
+        assert!(!graph.uses.contains_key("x"));
+        assert!(graph.nodes[def].live_out.is_empty());
+    }
+
+    #[test]
+    fn test_nested_let_definitions() {
+        let graph = analyze_source("let a = 1 in let b = a in b");
+        assert_eq!(count_type(&graph, DataFlowNodeType::Definition), 2);
+        let def_a = graph.definitions["a"][0];
+        let use_a = graph.uses["a"][0];
+        let def_b = graph.definitions["b"][0];
+        let use_b = graph.uses["b"][0];
+        assert_eq!(graph.reaching_definitions(use_a, "a"), vec![def_a]);
+        assert_eq!(graph.reaching_definitions(use_b, "b"), vec![def_b]);
+    }
+
+    #[test]
+    fn test_shadowed_let_has_two_definitions() {
+        let graph = analyze_source("let x = 1 in let x = 2 in x");
+        assert_eq!(graph.definitions["x"].len(), 2);
+    }
+
+    #[test]
+    fn test_if_branches_and_join() {
+        let graph = analyze_source("if c then_val else else_val end");
+        let branch = graph
+            .nodes
+            .iter()
+            .find(|n| n.node_type == DataFlowNodeType::Branch)
+            .unwrap()
+            .id;
+        let cond = graph.uses["c"][0];
+        let then_use = graph.uses["then_val"][0];
+        let else_use = graph.uses["else_val"][0];
+        assert!(graph.edges.contains(&(cond, branch)));
+        assert!(graph.edges.contains(&(branch, then_use)));
+        assert!(graph.edges.contains(&(branch, else_use)));
+        // Both branches flow to the exit through the join node
+        assert!(graph.can_reach(then_use, 1));
+        assert!(graph.can_reach(else_use, 1));
+        assert!(!graph.can_reach(then_use, else_use));
+    }
+
+    #[test]
+    fn test_if_with_literal_branches() {
+        let graph = analyze_source("if c 1 else 2 end");
+        assert_eq!(count_type(&graph, DataFlowNodeType::Branch), 1);
+        let branch = graph
+            .nodes
+            .iter()
+            .find(|n| n.node_type == DataFlowNodeType::Branch)
+            .unwrap()
+            .id;
+        assert!(graph.edges.contains(&(graph.uses["c"][0], branch)));
+    }
+
+    #[test]
+    fn test_binary_connects_operands_in_order() {
+        let graph = analyze_source("a + b");
+        let a = graph.uses["a"][0];
+        let b = graph.uses["b"][0];
+        assert!(graph.edges.contains(&(a, b)));
+        assert!(graph.can_reach(b, 1));
+        assert_eq!(count_type(&graph, DataFlowNodeType::Expression), 1);
+    }
+
+    #[test]
+    fn test_unary_wraps_operand() {
+        let graph = analyze_source("-x");
+        let x = graph.uses["x"][0];
+        assert!(graph.can_reach(x, 1));
+        assert_eq!(count_type(&graph, DataFlowNodeType::Expression), 1);
+
+        let graph = analyze_source("-5");
+        assert_eq!(count_type(&graph, DataFlowNodeType::Expression), 1);
+    }
+
+    #[test]
+    fn test_function_call_arguments_flow_to_call() {
+        let graph = analyze_source("max(a, 1, b)");
+        assert_eq!(count_type(&graph, DataFlowNodeType::FunctionCall), 1);
+        let call = graph
+            .nodes
+            .iter()
+            .find(|n| n.node_type == DataFlowNodeType::FunctionCall)
+            .unwrap()
+            .id;
+        assert!(graph.edges.contains(&(graph.uses["a"][0], call)));
+        assert!(graph.edges.contains(&(graph.uses["b"][0], call)));
+        assert!(graph.edges.contains(&(call, 1)));
+    }
+
+    #[test]
+    fn test_pipe_lowered_to_function_call() {
+        let graph = analyze_source("name | upcase");
+        assert_eq!(count_type(&graph, DataFlowNodeType::FunctionCall), 1);
+        assert!(graph.uses.contains_key("name"));
+    }
+
+    #[test]
+    fn test_array_and_dictionary_elements_flow_to_collection() {
+        for source in ["[a, 1, b]", "{k: a, j: 1, l: b}"] {
+            let graph = analyze_source(source);
+            assert_eq!(
+                count_type(&graph, DataFlowNodeType::Expression),
+                1,
+                "{}",
+                source
+            );
+            let collection = graph
+                .nodes
+                .iter()
+                .find(|n| n.node_type == DataFlowNodeType::Expression)
+                .unwrap()
+                .id;
+            assert!(graph.edges.contains(&(graph.uses["a"][0], collection)));
+            assert!(graph.edges.contains(&(graph.uses["b"][0], collection)));
+        }
+    }
+
+    #[test]
+    fn test_empty_collections() {
+        for source in ["[]", "{}"] {
+            let graph = analyze_source(source);
+            assert_eq!(graph.nodes.len(), 3, "{}", source);
+            assert!(graph.can_reach(0, 1), "{}", source);
+        }
+    }
+
+    #[test]
+    fn test_pipe_node_connects_left_to_right() {
+        // The parser lowers `|` into function calls, so build a Pipe node directly.
+        let expr = Expr::Pipe {
+            left: Box::new(Expr::Variable(vec!["a".to_string()])),
+            right: Box::new(Expr::Variable(vec!["b".to_string()])),
+        };
+        let mut analyzer = DataFlowAnalyzer::default();
+        let graph = analyzer.analyze(&expr);
+        let a = graph.uses["a"][0];
+        let b = graph.uses["b"][0];
+        assert!(graph.edges.contains(&(a, b)));
+        assert!(graph.edges.contains(&(b, 1)));
+    }
+
+    #[test]
+    fn test_pipe_node_with_literal_left() {
+        let expr = Expr::Pipe {
+            left: Box::new(Expr::Integer(1)),
+            right: Box::new(Expr::Variable(vec!["b".to_string()])),
+        };
+        let graph = DataFlowAnalyzer::new().analyze(&expr);
+        assert!(graph.edges.contains(&(0, graph.uses["b"][0])));
+    }
+
+    #[test]
+    fn test_analyzer_resets_between_runs() {
+        let mut analyzer = DataFlowAnalyzer::new();
+        let first = analyzer.analyze(&parse("let x = a in x").unwrap());
+        assert!(first.nodes.len() > 2);
+        let second = analyzer.analyze(&parse("1").unwrap());
+        assert_eq!(second.nodes.len(), 2);
+        assert!(second.definitions.is_empty());
+        assert!(second.uses.is_empty());
+    }
 }

@@ -135,3 +135,181 @@ pub fn date_parse(date_str: &Value) -> Result<Value, FunctionError> {
     // Return the validated date string
     Ok(Value::String(s.clone()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &str) -> Value {
+        Value::String(v.to_string())
+    }
+
+    fn non_strings() -> Vec<Value> {
+        vec![
+            Value::Number(1.0),
+            Value::Integer(20250118),
+            Value::Boolean(true),
+            Value::Nil,
+            Value::Array(vec![]),
+            Value::Dictionary(std::collections::HashMap::new()),
+            Value::Symbol("sym".to_string()),
+        ]
+    }
+
+    fn is_value_error(result: Result<Value, FunctionError>) -> bool {
+        matches!(result, Err(FunctionError::ValueError { .. }))
+    }
+
+    #[test]
+    fn test_date_now() {
+        assert_eq!(date_now().unwrap(), s("2025-01-18"));
+    }
+
+    #[test]
+    fn test_date_format() {
+        assert_eq!(
+            date_format(&s("2025-01-18"), &s("YYYY-MM-DD HH:mm:ss")).unwrap(),
+            s("2025-01-18 14:30:00")
+        );
+        assert_eq!(
+            date_format(&s("2025-01-18"), &s("YYYY-MM-DD")).unwrap(),
+            s("2025-01-18")
+        );
+        assert_eq!(
+            date_format(&s("2025-01-18"), &s("")).unwrap(),
+            s("2025-01-18")
+        );
+    }
+
+    #[test]
+    fn test_date_format_type_errors() {
+        for v in non_strings() {
+            assert_eq!(
+                date_format(&v, &s("YYYY-MM-DD")),
+                Err(FunctionError::TypeError {
+                    expected: "string".to_string(),
+                    got: v.type_name().to_string(),
+                })
+            );
+            assert_eq!(
+                date_format(&s("2025-01-18"), &v),
+                Err(FunctionError::TypeError {
+                    expected: "string".to_string(),
+                    got: v.type_name().to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_trunc() {
+        assert_eq!(
+            date_trunc(&s("2025-01-18T14:30:00Z")).unwrap(),
+            s("2025-01-18")
+        );
+        assert_eq!(
+            date_trunc(&s("2025-01-18 14:30:00")).unwrap(),
+            s("2025-01-18")
+        );
+        assert_eq!(date_trunc(&s("2025-01-18")).unwrap(), s("2025-01-18"));
+        // Extra trailing characters past the date are dropped
+        assert_eq!(date_trunc(&s("2025-01-18Z")).unwrap(), s("2025-01-18"));
+    }
+
+    #[test]
+    fn test_date_trunc_invalid() {
+        for bad in [
+            "",
+            "2025-1-18",
+            "2025/01/18",
+            "20250118",
+            "T14:30:00",
+            " 2025-01-18",
+        ] {
+            assert!(
+                is_value_error(date_trunc(&s(bad))),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_trunc_type_errors() {
+        for v in non_strings() {
+            assert_eq!(
+                date_trunc(&v),
+                Err(FunctionError::TypeError {
+                    expected: "string".to_string(),
+                    got: v.type_name().to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_parse_valid() {
+        for ok in ["2025-01-18", "1000-01-01", "9999-12-31", "2024-02-29"] {
+            assert_eq!(date_parse(&s(ok)).unwrap(), s(ok));
+        }
+    }
+
+    #[test]
+    fn test_date_parse_wrong_shape() {
+        for bad in ["", "2025", "2025-01", "2025-01-18-01", "2025/01/18"] {
+            assert!(
+                is_value_error(date_parse(&s(bad))),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_parse_non_numeric_parts() {
+        for bad in [
+            "abcd-01-18",
+            "2025-ab-18",
+            "2025-01-xy",
+            "2025--18",
+            "2025-01-",
+        ] {
+            assert!(
+                is_value_error(date_parse(&s(bad))),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_parse_out_of_range() {
+        for bad in [
+            "2025-00-18",
+            "2025-13-18",
+            "2025-01-00",
+            "2025-01-32",
+            "0999-01-01",
+            "10000-01-01",
+        ] {
+            assert!(
+                is_value_error(date_parse(&s(bad))),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_date_parse_type_errors() {
+        for v in non_strings() {
+            assert_eq!(
+                date_parse(&v),
+                Err(FunctionError::TypeError {
+                    expected: "string".to_string(),
+                    got: v.type_name().to_string(),
+                })
+            );
+        }
+    }
+}
