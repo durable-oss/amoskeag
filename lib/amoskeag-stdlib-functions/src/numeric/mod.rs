@@ -14,7 +14,9 @@ pub mod minus;
 pub mod modulo;
 pub mod plus;
 pub mod power;
+pub mod quantize;
 pub mod round;
+pub mod rounding;
 pub mod sqrt;
 pub mod times;
 
@@ -67,8 +69,10 @@ pub use pmt::pmt;
 pub use power::power;
 pub use ppmt::ppmt;
 pub use pv::pv;
+pub use quantize::{numeric, numeric_with_mode, quantize, quantize_with_mode, scale};
 pub use rate::rate;
-pub use round::round;
+pub use round::{round, round_with_mode};
+pub use rounding::RoundingMode;
 pub use sln::sln;
 pub use sqrt::sqrt;
 pub use times::times;
@@ -105,7 +109,19 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    NumericFunction { name: "round", description: "Round a number to a specified number of decimal places", arity: Arity::Binary }
+    NumericFunction { name: "round", description: "Round a number to a specified number of decimal places, with an optional rounding mode", arity: Arity::Ternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "quantize", description: "Set a decimal to exactly the given number of places, rounding or padding with zeros", arity: Arity::Ternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "numeric", description: "Fit a decimal to SQL NUMERIC(precision, scale), failing if it does not fit", arity: Arity::Quaternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "scale", description: "Return the number of digits after the decimal point", arity: Arity::Unary }
 }
 
 inventory::submit! {
@@ -6366,5 +6382,241 @@ mod tests {
             .unwrap(),
             dec("0")
         );
+    }
+
+    fn sym(s: &str) -> Value {
+        Value::Symbol(s.to_string())
+    }
+
+    #[test]
+    fn test_round_decimal_midpoint_matches_number() {
+        assert_eq!(round(&dec("2.5"), &Value::Integer(0)).unwrap(), dec("3"));
+        assert_eq!(round(&dec("-2.5"), &Value::Integer(0)).unwrap(), dec("-3"));
+        assert_eq!(
+            round(&dec("0.125"), &Value::Integer(2)).unwrap(),
+            dec("0.13")
+        );
+        assert_eq!(
+            round(&dec("1250"), &Value::Integer(-2)).unwrap(),
+            dec("1300")
+        );
+        assert_eq!(
+            round(&Value::Number(2.5), &Value::Integer(0)).unwrap(),
+            Value::Number(3.0)
+        );
+        assert_eq!(
+            round(&Value::Integer(1250), &Value::Integer(-2)).unwrap(),
+            Value::Integer(1300)
+        );
+    }
+
+    #[test]
+    fn test_round_with_mode() {
+        let zero = Value::Integer(0);
+        // (mode, input, expected) for Decimal; Number must agree.
+        let cases = [
+            ("half_up", "2.5", "3"),
+            ("half_up", "-2.5", "-3"),
+            ("half_even", "2.5", "2"),
+            ("half_even", "3.5", "4"),
+            ("half_even", "-2.5", "-2"),
+            ("half_down", "2.5", "2"),
+            ("half_down", "-2.5", "-2"),
+            ("half_down", "2.6", "3"),
+            ("up", "2.1", "3"),
+            ("up", "-2.1", "-3"),
+            ("down", "2.9", "2"),
+            ("down", "-2.9", "-2"),
+            ("ceiling", "2.1", "3"),
+            ("ceiling", "-2.9", "-2"),
+            ("floor", "2.9", "2"),
+            ("floor", "-2.1", "-3"),
+        ];
+        for (mode, input, expected) in cases {
+            assert_eq!(
+                round_with_mode(&dec(input), &zero, &sym(mode)).unwrap(),
+                dec(expected),
+                "{} {}d",
+                mode,
+                input
+            );
+            let n: f64 = input.parse().unwrap();
+            let e: f64 = expected.parse().unwrap();
+            assert_eq!(
+                round_with_mode(&Value::Number(n), &zero, &sym(mode)).unwrap(),
+                Value::Number(e),
+                "{} {}",
+                mode,
+                input
+            );
+        }
+
+        // Modes apply at a scale and at negative scales too.
+        assert_eq!(
+            round_with_mode(&dec("0.125"), &Value::Integer(2), &sym("half_even")).unwrap(),
+            dec("0.12")
+        );
+        assert_eq!(
+            round_with_mode(&dec("1250"), &Value::Integer(-2), &sym("half_even")).unwrap(),
+            dec("1200")
+        );
+        assert_eq!(
+            round_with_mode(&Value::Integer(1250), &Value::Integer(-2), &sym("down")).unwrap(),
+            Value::Integer(1200)
+        );
+
+        // A mode may also arrive as a string from input data.
+        assert_eq!(
+            round_with_mode(&dec("2.5"), &zero, &Value::String("half_even".into())).unwrap(),
+            dec("2")
+        );
+
+        assert!(matches!(
+            round_with_mode(&dec("2.5"), &zero, &sym("sideways")),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            round_with_mode(&dec("2.5"), &zero, &Value::Integer(1)),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_quantize() {
+        let two = Value::Integer(2);
+        // Pads to the requested scale, keeping trailing zeros.
+        let padded = quantize(&dec("1.5"), &two).unwrap();
+        assert_eq!(padded.to_string(), "1.50");
+        assert_eq!(
+            quantize(&Value::Integer(7), &two).unwrap().to_string(),
+            "7.00"
+        );
+        assert_eq!(
+            quantize(&dec("3"), &Value::Integer(0)).unwrap().to_string(),
+            "3"
+        );
+
+        // Rounds when there are more places, half away from zero by default.
+        assert_eq!(quantize(&dec("1.555"), &two).unwrap().to_string(), "1.56");
+        assert_eq!(quantize(&dec("-1.555"), &two).unwrap().to_string(), "-1.56");
+        assert_eq!(
+            quantize_with_mode(&dec("1.565"), &two, &sym("half_even"))
+                .unwrap()
+                .to_string(),
+            "1.56"
+        );
+        assert_eq!(
+            quantize_with_mode(&dec("1.569"), &two, &sym("down"))
+                .unwrap()
+                .to_string(),
+            "1.56"
+        );
+
+        // Places given as an integral Number or Decimal are fine.
+        assert_eq!(
+            quantize(&dec("1.5"), &Value::Number(2.0)).unwrap(),
+            dec("1.50")
+        );
+        assert_eq!(quantize(&dec("1.5"), &dec("2")).unwrap(), dec("1.50"));
+
+        // Refusals.
+        assert!(matches!(
+            quantize(&Value::Number(1.5), &two),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Number(2.5)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Integer(-1)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Integer(29)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        // Too many integer digits to also carry the requested places.
+        assert!(matches!(
+            quantize(
+                &Value::Decimal(amoskeag_stdlib_operators::Decimal::MAX),
+                &Value::Integer(1)
+            ),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_numeric() {
+        let (six, two) = (Value::Integer(6), Value::Integer(2));
+        assert_eq!(
+            numeric(&dec("1234.567"), &six, &two).unwrap().to_string(),
+            "1234.57"
+        );
+        assert_eq!(
+            numeric(&dec("-9999.99"), &six, &two).unwrap().to_string(),
+            "-9999.99"
+        );
+        assert_eq!(
+            numeric(&Value::Integer(5), &six, &two).unwrap().to_string(),
+            "5.00"
+        );
+
+        // Too many integer digits, including after rounding up.
+        assert!(matches!(
+            numeric(&dec("12345.67"), &six, &two),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            numeric(&dec("9999.995"), &six, &two),
+            Err(FunctionError::ValueError { .. })
+        ));
+        // ...which a truncating mode avoids.
+        assert_eq!(
+            numeric_with_mode(&dec("9999.995"), &six, &two, &sym("down")).unwrap(),
+            dec("9999.99")
+        );
+
+        // precision == scale admits only |x| < 1.
+        assert_eq!(
+            numeric(&dec("0.5"), &two, &two).unwrap().to_string(),
+            "0.50"
+        );
+        assert!(numeric(&dec("1"), &two, &two).is_err());
+
+        // The largest precision works.
+        assert!(numeric(&dec("1.5"), &Value::Integer(28), &two).is_ok());
+
+        // Argument checks.
+        for (p, s) in [(0, 0), (29, 2), (2, 3), (6, -1)] {
+            assert!(
+                matches!(
+                    numeric(&dec("1"), &Value::Integer(p), &Value::Integer(s)),
+                    Err(FunctionError::ArgumentError { .. })
+                ),
+                "NUMERIC({}, {})",
+                p,
+                s
+            );
+        }
+        assert!(matches!(
+            numeric(&Value::Number(1.0), &six, &two),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_scale() {
+        assert_eq!(scale(&dec("1.50")).unwrap(), Value::Integer(2));
+        assert_eq!(scale(&dec("100")).unwrap(), Value::Integer(0));
+        assert_eq!(scale(&Value::Integer(42)).unwrap(), Value::Integer(0));
+        assert!(matches!(
+            scale(&Value::Number(1.5)),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            scale(&Value::String("1.5".into())),
+            Err(FunctionError::TypeError { .. })
+        ));
     }
 }

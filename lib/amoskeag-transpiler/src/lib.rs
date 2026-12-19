@@ -198,6 +198,7 @@ impl Transpiler {
         name: &str,
         args: &[Expr],
     ) -> Result<String, TranspileError> {
+        reject_unsupported_numeric(name, args.len())?;
         let mut arg_codes = Vec::new();
         for arg in args {
             arg_codes.push(self.transpile_expr(arg)?);
@@ -345,6 +346,7 @@ impl Transpiler {
 
         match right {
             Expr::FunctionCall { name, args } => {
+                reject_unsupported_numeric(name, args.len() + 1)?;
                 // Prepend the left value as the first argument
                 let mut all_args = vec![left_code];
                 for arg in args {
@@ -406,6 +408,24 @@ impl Default for Transpiler {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Reject the fixed-point functions this backend cannot emit yet.
+///
+/// The interpreter supports `quantize`, `numeric`, `scale` and a rounding
+/// mode on `round`. Emitting them as ordinary calls would either reference a
+/// function that does not exist in the target or silently drop the mode, so
+/// refuse them until the Rust runtime has equivalents.
+fn reject_unsupported_numeric(name: &str, arg_count: usize) -> Result<(), TranspileError> {
+    let what = match (name, arg_count) {
+        ("quantize" | "numeric" | "scale", _) => format!("{}()", name),
+        ("round", 3) => "round() with a rounding mode".to_string(),
+        _ => return Ok(()),
+    };
+    Err(TranspileError::UnsupportedExpression(format!(
+        "{} is not yet supported by the Rust transpiler",
+        what
+    )))
 }
 
 #[cfg(test)]
@@ -987,5 +1007,31 @@ mod tests {
             err.to_string(),
             "Formatting error: an error occurred when formatting an argument"
         );
+    }
+
+    #[test]
+    fn test_transpile_fixed_point_functions_unsupported() {
+        for source in [
+            "quantize(1.5d, 2)",
+            "numeric(1.5d, 6, 2)",
+            "scale(1.5d)",
+            "round(2.5d, 0, :half_even)",
+        ] {
+            let msg = transpile_err(&amoskeag_parser::parse(source).unwrap());
+            assert!(
+                msg.contains("not yet supported by the Rust transpiler"),
+                "{}",
+                msg
+            );
+        }
+        // A pipe counts its left side as the first argument.
+        let piped = pipe(
+            Expr::Decimal("2.5".parse().unwrap()),
+            Expr::FunctionCall {
+                name: "round".to_string(),
+                args: vec![Expr::Integer(0), Expr::Symbol("half_even".to_string())],
+            },
+        );
+        assert!(transpile_err(&piped).contains("round() with a rounding mode"));
     }
 }

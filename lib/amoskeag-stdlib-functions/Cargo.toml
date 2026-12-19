@@ -9,3 +9,4 @@ repository.workspace = true
 [dependencies]
 amoskeag-stdlib-operators = { path = "../amoskeag-stdlib-operators" }
 inventory = "0.3"
+rust_decimal = { workspace = true }

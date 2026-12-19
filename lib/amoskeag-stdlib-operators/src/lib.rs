@@ -398,6 +398,11 @@ pub fn power(left: &Value, right: &Value) -> Result<Value, OperatorError> {
                 });
             }
             let exp = r.to_i64().ok_or_else(|| decimal_overflow("^"))?;
+            // A negative power inverts the base, so zero must be caught here:
+            // otherwise the inner 1 / 0 surfaces as a range overflow.
+            if exp < 0 && l.is_zero() {
+                return Err(OperatorError::DivisionByZero);
+            }
             decimal_powi(l, exp).ok_or_else(|| decimal_overflow("^"))
         }
         NumericPair::Floats(l, r) => Ok(Value::Number(l.powf(r))),
@@ -487,11 +492,29 @@ pub fn modulo(left: &Value, right: &Value) -> Result<Value, OperatorError> {
 ///
 /// Unlike arithmetic, comparing `Decimal` with `Number` is allowed: reading a
 /// value loses nothing, whereas combining them would.
+///
+/// The same rule applies inside arrays and dictionaries, so `[1] == [1.0]`
+/// agrees with `1 == 1.0`.
 pub fn equal(left: &Value, right: &Value) -> Value {
+    Value::Boolean(values_equal(left, right))
+}
+
+/// Structural equality with numeric promotion at every level.
+fn values_equal(left: &Value, right: &Value) -> bool {
     if left.is_numeric() && right.is_numeric() {
-        return Value::Boolean(numeric_cmp(left, right) == Some(std::cmp::Ordering::Equal));
+        return numeric_cmp(left, right) == Some(std::cmp::Ordering::Equal);
     }
-    Value::Boolean(left == right)
+    match (left, right) {
+        (Value::Array(l), Value::Array(r)) => {
+            l.len() == r.len() && l.iter().zip(r).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::Dictionary(l), Value::Dictionary(r)) => {
+            l.len() == r.len()
+                && l.iter()
+                    .all(|(k, v)| r.get(k).is_some_and(|other| values_equal(v, other)))
+        }
+        _ => left == right,
+    }
 }
 
 /// Inequality operator (!=)
@@ -1841,5 +1864,59 @@ mod tests {
         assert_eq!(logical_or(&t, &f).unwrap(), t);
         assert_eq!(logical_or(&f, &t).unwrap(), t);
         assert_eq!(logical_or(&f, &f).unwrap(), f);
+    }
+
+    #[test]
+    fn test_power_decimal_zero_negative_exponent_is_division_by_zero() {
+        let zero = Value::Decimal(Decimal::ZERO);
+        assert_eq!(
+            power(&zero, &Value::Integer(-1)),
+            Err(OperatorError::DivisionByZero)
+        );
+        assert_eq!(
+            power(&Value::Integer(0), &Value::Decimal("-2".parse().unwrap())),
+            Err(OperatorError::DivisionByZero)
+        );
+        // Zero to a positive power is still fine.
+        assert_eq!(
+            power(&zero, &Value::Integer(3)).unwrap(),
+            Value::Decimal(Decimal::ZERO)
+        );
+    }
+
+    #[test]
+    fn test_equal_nested_numeric_promotion() {
+        let ints = Value::Array(vec![Value::Integer(1), Value::Integer(2)]);
+        let floats = Value::Array(vec![Value::Number(1.0), Value::Number(2.0)]);
+        let decs = Value::Array(vec![
+            Value::Decimal("1.00".parse().unwrap()),
+            Value::Decimal("2".parse().unwrap()),
+        ]);
+        assert_eq!(equal(&ints, &floats), Value::Boolean(true));
+        assert_eq!(equal(&ints, &decs), Value::Boolean(true));
+        assert_eq!(not_equal(&ints, &floats), Value::Boolean(false));
+
+        let mut a = HashMap::new();
+        a.insert("n".to_string(), Value::Integer(1));
+        let mut b = HashMap::new();
+        b.insert("n".to_string(), Value::Decimal("1.00".parse().unwrap()));
+        assert_eq!(
+            equal(&Value::Dictionary(a.clone()), &Value::Dictionary(b)),
+            Value::Boolean(true)
+        );
+
+        // Different lengths, values or keys are still unequal.
+        let short = Value::Array(vec![Value::Number(1.0)]);
+        assert_eq!(equal(&ints, &short), Value::Boolean(false));
+        let mut c = HashMap::new();
+        c.insert("m".to_string(), Value::Integer(1));
+        assert_eq!(
+            equal(&Value::Dictionary(a), &Value::Dictionary(c)),
+            Value::Boolean(false)
+        );
+
+        // Non-numeric nested values still compare by variant.
+        let strs = Value::Array(vec![Value::String("1".to_string())]);
+        assert_eq!(equal(&strs, &short), Value::Boolean(false));
     }
 }

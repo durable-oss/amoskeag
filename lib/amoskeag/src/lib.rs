@@ -42,6 +42,9 @@ pub enum CompileError {
         expected: String,
         actual: usize,
     },
+
+    #[error("Unknown rounding mode ':{mode}'; expected one of :half_up, :half_even, :half_down, :up, :down, :ceiling, :floor")]
+    UnknownRoundingMode { mode: String },
 }
 
 /// Errors that can occur during evaluation
@@ -258,8 +261,12 @@ fn validate_ast(expr: &Expr, symbols: &HashSet<String>) -> Result<(), CompileErr
             validate_function_call(name, args.len())?;
 
             // Validate arguments
-            for arg in args {
-                validate_ast(arg, symbols)?;
+            let mode_index = rounding_mode_arg_index(name, args.len());
+            for (i, arg) in args.iter().enumerate() {
+                match arg {
+                    Expr::Symbol(mode) if Some(i) == mode_index => validate_rounding_mode(mode)?,
+                    _ => validate_ast(arg, symbols)?,
+                }
             }
             Ok(())
         }
@@ -306,6 +313,28 @@ fn validate_ast(expr: &Expr, symbols: &HashSet<String>) -> Result<(), CompileErr
     }
 }
 
+/// Position of the optional rounding-mode argument, when the call has one.
+fn rounding_mode_arg_index(name: &str, arg_count: usize) -> Option<usize> {
+    match (name, arg_count) {
+        ("round", 3) | ("quantize", 3) => Some(2),
+        ("numeric", 4) => Some(3),
+        _ => None,
+    }
+}
+
+/// Check a literal rounding mode such as `:half_even`.
+///
+/// Rounding modes are part of the language rather than of a host's execution
+/// contract, so they are checked against the fixed list of mode names instead
+/// of the contract's symbols. A misspelled mode is still a compile error.
+fn validate_rounding_mode(mode: &str) -> Result<(), CompileError> {
+    amoskeag_stdlib_functions::RoundingMode::from_value(&Value::Symbol(mode.to_string()))
+        .map(|_| ())
+        .map_err(|_| CompileError::UnknownRoundingMode {
+            mode: mode.to_string(),
+        })
+}
+
 /// Validate a function call (existence and arity)
 fn validate_function_call(name: &str, arg_count: usize) -> Result<(), CompileError> {
     // Define function signatures (name -> (min_args, max_args))
@@ -330,7 +359,10 @@ fn validate_function_call(name: &str, arg_count: usize) -> Result<(), CompileErr
         ("abs", (1, 1)),
         ("ceil", (1, 1)),
         ("floor", (1, 1)),
-        ("round", (1, 2)),
+        ("round", (1, 3)),
+        ("quantize", (2, 3)),
+        ("numeric", (3, 4)),
+        ("scale", (1, 1)),
         ("plus", (2, 2)),
         ("minus", (2, 2)),
         ("times", (2, 2)),
@@ -659,13 +691,24 @@ fn call_function(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         "abs" => abs(&args[0]).map_err(EvalError::from),
         "ceil" => ceil(&args[0]).map_err(EvalError::from),
         "floor" => floor(&args[0]).map_err(EvalError::from),
-        "round" => {
-            if args.len() == 2 {
-                round(&args[0], &args[1]).map_err(EvalError::from)
-            } else {
-                round(&args[0], &Value::Number(0.0)).map_err(EvalError::from)
-            }
+        "round" => match args.len() {
+            3 => round_with_mode(&args[0], &args[1], &args[2]).map_err(EvalError::from),
+            2 => round(&args[0], &args[1]).map_err(EvalError::from),
+            _ => round(&args[0], &Value::Number(0.0)).map_err(EvalError::from),
+        },
+        "quantize" => if args.len() == 3 {
+            quantize_with_mode(&args[0], &args[1], &args[2])
+        } else {
+            quantize(&args[0], &args[1])
         }
+        .map_err(EvalError::from),
+        "numeric" => if args.len() == 4 {
+            numeric_with_mode(&args[0], &args[1], &args[2], &args[3])
+        } else {
+            numeric(&args[0], &args[1], &args[2])
+        }
+        .map_err(EvalError::from),
+        "scale" => scale(&args[0]).map_err(EvalError::from),
         "plus" => plus(&args[0], &args[1]).map_err(EvalError::from),
         "minus" => minus(&args[0], &args[1]).map_err(EvalError::from),
         "times" => times(&args[0], &args[1]).map_err(EvalError::from),
@@ -1539,15 +1582,15 @@ mod tests {
 
     #[test]
     fn test_arity_mismatch_range_formatting() {
-        match compile("round(1, 2, 3)", &[]) {
+        match compile("round(1, 2, :up, 4)", &[]) {
             Err(CompileError::ArityMismatch {
                 function,
                 expected,
                 actual,
             }) => {
                 assert_eq!(function, "round");
-                assert_eq!(expected, "1-2");
-                assert_eq!(actual, 3);
+                assert_eq!(expected, "1-3");
+                assert_eq!(actual, 4);
             }
             Err(other) => panic!("unexpected error {:?}", other),
             Ok(_) => panic!("expected arity error"),
@@ -2036,5 +2079,75 @@ mod tests {
             EvalError::InvalidDictionaryKey("k".to_string()).to_string(),
             "Invalid dictionary key: k"
         );
+    }
+
+    #[test]
+    fn test_fixed_point_functions_end_to_end() {
+        let show = |source: &str| run(source).unwrap().to_string();
+        assert_eq!(show("quantize(1.5d, 2)"), "1.50");
+        assert_eq!(show("1.555d | quantize(2)"), "1.56");
+        assert_eq!(show("quantize(19.99d * 3 * 0.0825d, 2)"), "4.95");
+        assert_eq!(show("numeric(1234.567d, 6, 2)"), "1234.57");
+        assert_eq!(show("scale(1.10d * 1.10d)"), "4");
+        assert_eq!(show("round(2.5d)"), "3");
+        assert!(run("numeric(12345.67d, 6, 2)").is_err());
+    }
+
+    #[test]
+    fn test_rounding_mode_symbols_need_no_contract() {
+        let show = |source: &str| run(source).unwrap().to_string();
+        assert_eq!(show("round(2.5d, 0, :half_even)"), "2");
+        assert_eq!(show("2.5d | round(0, :half_even)"), "2");
+        assert_eq!(show("quantize(1.565d, 2, :half_even)"), "1.56");
+        assert_eq!(show("numeric(9999.995d, 6, 2, :down)"), "9999.99");
+
+        // A misspelled mode is caught at compile time.
+        let err = compile("round(2.5d, 0, :half_evn)", &[]).err().unwrap();
+        assert!(
+            matches!(err, CompileError::UnknownRoundingMode { ref mode } if mode == "half_evn")
+        );
+
+        // Only the mode position is exempt from the contract.
+        assert!(matches!(
+            compile(":half_even", &[]),
+            Err(CompileError::UndefinedSymbol { .. })
+        ));
+        assert!(matches!(
+            compile("round(:half_even, 0)", &[]),
+            Err(CompileError::UndefinedSymbol { .. })
+        ));
+        assert!(matches!(
+            compile("[round(1.5d), :up]", &[]),
+            Err(CompileError::UndefinedSymbol { .. })
+        ));
+
+        // A mode held in a variable is checked when it is used.
+        let mut data = HashMap::new();
+        data.insert("mode".to_string(), Value::String("half_even".to_string()));
+        assert_eq!(
+            run_with("round(2.5d, 0, mode)", &data).unwrap().to_string(),
+            "2"
+        );
+        data.insert("mode".to_string(), Value::String("nope".to_string()));
+        assert!(run_with("round(2.5d, 0, mode)", &data).is_err());
+    }
+
+    #[test]
+    fn test_fixed_point_arity() {
+        for source in [
+            "quantize(1d)",
+            "quantize(1d, 2, :up, 4)",
+            "numeric(1d, 2)",
+            "scale()",
+        ] {
+            assert!(
+                matches!(
+                    compile(source, &[]),
+                    Err(CompileError::ArityMismatch { .. })
+                ),
+                "{}",
+                source
+            );
+        }
     }
 }

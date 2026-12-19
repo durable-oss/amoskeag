@@ -234,6 +234,7 @@ fn transpile_expr(expr: &Expr, indent: &str, depth: usize) -> Result<String, Tra
 
         // Function call
         Expr::FunctionCall { name, args } => {
+            reject_unsupported_numeric(name, args.len())?;
             let arg_codes: Result<Vec<_>, _> = args
                 .iter()
                 .map(|a| transpile_expr(a, indent, depth))
@@ -476,6 +477,24 @@ pub fn transpile_source(
     let config = config.unwrap_or_default();
     let ast = amoskeag_parser::parse(source)?;
     Ok(transpile(&ast, &config)?)
+}
+
+/// Reject the fixed-point functions this backend cannot emit yet.
+///
+/// The interpreter supports `quantize`, `numeric`, `scale` and a rounding
+/// mode on `round`. Emitting them as ordinary calls would either reference a
+/// function that does not exist in the target or silently drop the mode, so
+/// refuse them until the JavaScript runtime has equivalents.
+fn reject_unsupported_numeric(name: &str, arg_count: usize) -> Result<(), TranspileError> {
+    let what = match (name, arg_count) {
+        ("quantize" | "numeric" | "scale", _) => format!("{}()", name),
+        ("round", 3) => "round() with a rounding mode".to_string(),
+        _ => return Ok(()),
+    };
+    Err(TranspileError::UnsupportedExpression(format!(
+        "{} is not yet supported by the JavaScript transpiler",
+        what
+    )))
 }
 
 #[cfg(test)]
@@ -1184,5 +1203,22 @@ mod tests {
         assert!(is_valid_js_identifier("a$b"));
         assert!(!is_valid_js_identifier("a b"));
         assert!(!is_valid_js_identifier("a.b"));
+    }
+
+    #[test]
+    fn test_transpile_fixed_point_functions_unsupported() {
+        for source in [
+            "quantize(x, 2)",
+            "numeric(x, 6, 2)",
+            "scale(x)",
+            "round(x, 0, :half_even)",
+        ] {
+            let msg = js_err(&parse(source).unwrap());
+            assert!(
+                msg.contains("not yet supported by the JavaScript transpiler"),
+                "{}",
+                msg
+            );
+        }
     }
 }

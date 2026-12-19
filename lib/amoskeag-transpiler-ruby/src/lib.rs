@@ -123,6 +123,7 @@ impl RubyTranspiler {
         name: &str,
         args: &[Expr],
     ) -> Result<String, TranspileError> {
+        reject_unsupported_numeric(name, args.len())?;
         let mut arg_strs = Vec::new();
         for arg in args {
             arg_strs.push(self.transpile_expr(arg)?);
@@ -284,6 +285,24 @@ pub fn transpile_to_ruby(source: &str) -> Result<String, Box<dyn std::error::Err
     let expr = amoskeag_parser::parse(source)?;
     let mut transpiler = RubyTranspiler::new();
     Ok(transpiler.transpile(&expr)?)
+}
+
+/// Reject the fixed-point functions this backend cannot emit yet.
+///
+/// The interpreter supports `quantize`, `numeric`, `scale` and a rounding
+/// mode on `round`. Emitting them as ordinary calls would either reference a
+/// function that does not exist in the target or silently drop the mode, so
+/// refuse them until the Ruby runtime has equivalents.
+fn reject_unsupported_numeric(name: &str, arg_count: usize) -> Result<(), TranspileError> {
+    let what = match (name, arg_count) {
+        ("quantize" | "numeric" | "scale", _) => format!("{}()", name),
+        ("round", 3) => "round() with a rounding mode".to_string(),
+        _ => return Ok(()),
+    };
+    Err(TranspileError::UnsupportedExpression(format!(
+        "{} is not yet supported by the Ruby transpiler",
+        what
+    )))
 }
 
 #[cfg(test)]
@@ -765,5 +784,26 @@ mod tests {
     #[test]
     fn test_transpile_to_ruby_parse_error() {
         assert!(transpile_to_ruby("1 +").is_err());
+    }
+
+    #[test]
+    fn test_transpile_fixed_point_functions_unsupported() {
+        for source in [
+            "quantize(1.5d, 2)",
+            "numeric(1.5d, 6, 2)",
+            "scale(1.5d)",
+            "round(2.5d, 0, :half_even)",
+        ] {
+            match RubyTranspiler::new().transpile(&parse(source).unwrap()) {
+                Err(TranspileError::UnsupportedExpression(msg)) => {
+                    assert!(
+                        msg.contains("not yet supported by the Ruby transpiler"),
+                        "{}",
+                        msg
+                    )
+                }
+                other => panic!("expected UnsupportedExpression, got {:?}", other),
+            }
+        }
     }
 }
