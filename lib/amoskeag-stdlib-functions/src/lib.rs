@@ -205,3 +205,225 @@ pub use date::*;
 pub use logic::*;
 pub use numeric::*;
 pub use string::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use amoskeag_stdlib_operators::Decimal;
+    use std::collections::HashMap;
+    use std::str::FromStr;
+
+    fn dec(s: &str) -> Value {
+        Value::Decimal(Decimal::from_str(s).unwrap())
+    }
+
+    #[test]
+    fn test_numeric_kind_join() {
+        use NumericKind::{Exact, Float};
+        assert_eq!(Float.join(Float), Float);
+        assert_eq!(Float.join(Exact), Exact);
+        assert_eq!(Exact.join(Float), Exact);
+        assert_eq!(Exact.join(Exact), Exact);
+    }
+
+    #[test]
+    fn test_numeric_kind_wrap() {
+        assert_eq!(NumericKind::Float.wrap(1.5).unwrap(), Value::Number(1.5));
+        assert!(matches!(
+            NumericKind::Float.wrap(f64::NAN).unwrap(),
+            Value::Number(n) if n.is_nan()
+        ));
+        assert_eq!(
+            NumericKind::Float.wrap(f64::INFINITY).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+
+        // Exact uses the shortest round-trip form
+        let wrapped = NumericKind::Exact.wrap(1266.71).unwrap();
+        assert_eq!(wrapped, dec("1266.71"));
+        assert_eq!(wrapped.to_string(), "1266.71");
+        assert_eq!(NumericKind::Exact.wrap(-0.1).unwrap(), dec("-0.1"));
+
+        // Non-finite values cannot become Decimal
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                NumericKind::Exact.wrap(v),
+                Err(FunctionError::ValueError { .. })
+            ));
+        }
+
+        // Finite but outside Decimal's range
+        assert!(matches!(
+            NumericKind::Exact.wrap(1e30),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_numeric_arg() {
+        assert_eq!(
+            numeric_arg(&Value::Number(2.5)).unwrap(),
+            (2.5, NumericKind::Float)
+        );
+        assert_eq!(
+            numeric_arg(&Value::Integer(-3)).unwrap(),
+            (-3.0, NumericKind::Float)
+        );
+        assert_eq!(
+            numeric_arg(&dec("2.50")).unwrap(),
+            (2.5, NumericKind::Exact)
+        );
+
+        for v in [
+            Value::String("1".to_string()),
+            Value::Boolean(true),
+            Value::Nil,
+            Value::Array(vec![]),
+            Value::Dictionary(HashMap::new()),
+            Value::Symbol("s".to_string()),
+        ] {
+            assert_eq!(
+                numeric_arg(&v),
+                Err(FunctionError::TypeError {
+                    expected: "Number".to_string(),
+                    got: v.type_name().to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_numeric_value() {
+        assert_eq!(numeric_value(&Value::Integer(7)).unwrap(), 7.0);
+        assert_eq!(numeric_value(&dec("0.25")).unwrap(), 0.25);
+        assert!(matches!(
+            numeric_value(&Value::Nil),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_numeric_array() {
+        // Empty array is fine
+        assert_eq!(
+            numeric_array(&Value::Array(vec![])).unwrap(),
+            (vec![], NumericKind::Float)
+        );
+
+        // Floats and integers stay Float
+        assert_eq!(
+            numeric_array(&Value::Array(vec![Value::Number(1.5), Value::Integer(2)])).unwrap(),
+            (vec![1.5, 2.0], NumericKind::Float)
+        );
+
+        // Any Decimal makes the kind Exact
+        assert_eq!(
+            numeric_array(&Value::Array(vec![Value::Integer(1), dec("2.5")])).unwrap(),
+            (vec![1.0, 2.5], NumericKind::Exact)
+        );
+
+        // Not an array
+        assert_eq!(
+            numeric_array(&Value::Number(1.0)),
+            Err(FunctionError::TypeError {
+                expected: "Array".to_string(),
+                got: "Number".to_string(),
+            })
+        );
+
+        // Non-numeric element is reported in array terms
+        assert_eq!(
+            numeric_array(&Value::Array(vec![
+                Value::Number(1.0),
+                Value::String("x".to_string())
+            ])),
+            Err(FunctionError::TypeError {
+                expected: "Array of Numbers".to_string(),
+                got: "Array containing String".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_function_error_display() {
+        assert_eq!(
+            FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: "String".to_string(),
+            }
+            .to_string(),
+            "Type error: expected Number, got String"
+        );
+        assert_eq!(
+            FunctionError::ArgumentError {
+                message: "bad".to_string()
+            }
+            .to_string(),
+            "Argument error: bad"
+        );
+        assert_eq!(
+            FunctionError::IndexOutOfBounds { index: 5, len: 3 }.to_string(),
+            "Index out of bounds: index 5 out of length 3"
+        );
+        assert_eq!(
+            FunctionError::InvalidOperation {
+                message: "nope".to_string()
+            }
+            .to_string(),
+            "Invalid operation: nope"
+        );
+        assert_eq!(
+            FunctionError::ValueError {
+                message: "oops".to_string()
+            }
+            .to_string(),
+            "Value error: oops"
+        );
+
+        // Usable as a std error
+        let err: Box<dyn std::error::Error> = Box::new(FunctionError::ValueError {
+            message: "x".to_string(),
+        });
+        assert_eq!(err.to_string(), "Value error: x");
+    }
+
+    #[test]
+    fn test_from_operator_error() {
+        assert_eq!(
+            FunctionError::from(OperatorError::TypeError {
+                expected: "Number".to_string(),
+                got: "Nil".to_string(),
+            }),
+            FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: "Nil".to_string(),
+            }
+        );
+        assert_eq!(
+            FunctionError::from(OperatorError::DivisionByZero),
+            FunctionError::InvalidOperation {
+                message: "Division by zero".to_string(),
+            }
+        );
+
+        // Other variants carry the operator's own wording
+        let mixed = OperatorError::MixedNumericTypes {
+            op: "+".to_string(),
+        };
+        let expected = mixed.to_string();
+        assert_eq!(
+            FunctionError::from(mixed),
+            FunctionError::InvalidOperation { message: expected }
+        );
+        let invalid = OperatorError::InvalidOperation {
+            op: "-".to_string(),
+            left: "String".to_string(),
+            right: "Number".to_string(),
+        };
+        let expected = invalid.to_string();
+        assert_eq!(
+            FunctionError::from(invalid),
+            FunctionError::InvalidOperation { message: expected }
+        );
+    }
+}

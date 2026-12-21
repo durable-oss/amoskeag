@@ -14,7 +14,9 @@ pub mod minus;
 pub mod modulo;
 pub mod plus;
 pub mod power;
+pub mod quantize;
 pub mod round;
+pub mod rounding;
 pub mod sqrt;
 pub mod times;
 
@@ -67,8 +69,10 @@ pub use pmt::pmt;
 pub use power::power;
 pub use ppmt::ppmt;
 pub use pv::pv;
+pub use quantize::{numeric, numeric_with_mode, quantize, quantize_with_mode, scale};
 pub use rate::rate;
-pub use round::round;
+pub use round::{round, round_with_mode};
+pub use rounding::RoundingMode;
 pub use sln::sln;
 pub use sqrt::sqrt;
 pub use times::times;
@@ -105,7 +109,19 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    NumericFunction { name: "round", description: "Round a number to a specified number of decimal places", arity: Arity::Binary }
+    NumericFunction { name: "round", description: "Round a number to a specified number of decimal places, with an optional rounding mode", arity: Arity::Ternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "quantize", description: "Set a decimal to exactly the given number of places, rounding or padding with zeros", arity: Arity::Ternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "numeric", description: "Fit a decimal to SQL NUMERIC(precision, scale), failing if it does not fit", arity: Arity::Quaternary }
+}
+
+inventory::submit! {
+    NumericFunction { name: "scale", description: "Return the number of digits after the decimal point", arity: Arity::Unary }
 }
 
 inventory::submit! {
@@ -5630,5 +5646,977 @@ mod tests {
                 interest
             );
         }
+    }
+
+    fn dec(s: &str) -> Value {
+        use std::str::FromStr;
+        Value::Decimal(amoskeag_stdlib_operators::Decimal::from_str(s).unwrap())
+    }
+
+    fn assert_type_errors_unary(f: fn(&Value) -> Result<Value, FunctionError>) {
+        for v in [
+            Value::String("test".to_string()),
+            Value::Boolean(true),
+            Value::Nil,
+            Value::Array(vec![]),
+            Value::Dictionary(HashMap::new()),
+            Value::Symbol("sym".to_string()),
+        ] {
+            assert!(
+                matches!(f(&v), Err(FunctionError::TypeError { .. })),
+                "expected TypeError for {:?}",
+                v
+            );
+        }
+    }
+
+    #[test]
+    fn test_power() {
+        // Floats
+        assert_eq!(
+            power(&Value::Number(2.0), &Value::Number(3.0)).unwrap(),
+            Value::Number(8.0)
+        );
+        assert_eq!(
+            power(&Value::Number(4.0), &Value::Number(0.5)).unwrap(),
+            Value::Number(2.0)
+        );
+        assert_eq!(
+            power(&Value::Number(2.0), &Value::Number(-1.0)).unwrap(),
+            Value::Number(0.5)
+        );
+        assert_eq!(
+            power(&Value::Number(0.0), &Value::Number(0.0)).unwrap(),
+            Value::Number(1.0)
+        );
+
+        // Integers stay exact
+        assert_eq!(
+            power(&Value::Integer(2), &Value::Integer(10)).unwrap(),
+            Value::Integer(1024)
+        );
+        assert_eq!(
+            power(&Value::Integer(-3), &Value::Integer(3)).unwrap(),
+            Value::Integer(-27)
+        );
+
+        // Integer overflow and negative exponents widen to Number
+        assert_eq!(
+            power(&Value::Integer(2), &Value::Integer(64)).unwrap(),
+            Value::Number(2f64.powi(64))
+        );
+        assert_eq!(
+            power(&Value::Integer(2), &Value::Integer(-1)).unwrap(),
+            Value::Number(0.5)
+        );
+
+        // Integer mixed with Number promotes to Number
+        assert_eq!(
+            power(&Value::Integer(3), &Value::Number(2.0)).unwrap(),
+            Value::Number(9.0)
+        );
+
+        // Decimal with whole-number exponent is exact
+        assert_eq!(power(&dec("1.5"), &Value::Integer(2)).unwrap(), dec("2.25"));
+        assert_eq!(power(&dec("1.1"), &dec("2")).unwrap(), dec("1.21"));
+        assert!(matches!(
+            power(&dec("1.1"), &Value::Integer(2)).unwrap(),
+            Value::Decimal(_)
+        ));
+
+        // Decimal with fractional exponent is refused
+        assert!(matches!(
+            power(&dec("4"), &dec("0.5")),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+
+        // Mixing Number and Decimal is refused
+        assert!(matches!(
+            power(&Value::Number(2.0), &dec("2")),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+        assert!(matches!(
+            power(&dec("2"), &Value::Number(2.0)),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+
+        // Infinity and NaN
+        assert_eq!(
+            power(&Value::Number(f64::INFINITY), &Value::Number(2.0)).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+        match power(&Value::Number(f64::NAN), &Value::Number(2.0)).unwrap() {
+            Value::Number(n) => assert!(n.is_nan()),
+            other => panic!("Expected Number, got {:?}", other),
+        }
+
+        // Type errors on either side
+        assert_type_errors_unary(|v| power(v, &Value::Number(2.0)));
+        assert_type_errors_unary(|v| power(&Value::Number(2.0), v));
+        assert_eq!(
+            power(&Value::String("x".to_string()), &Value::Number(2.0)),
+            Err(FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: "String".to_string(),
+            })
+        );
+        assert_eq!(
+            power(&Value::Number(2.0), &Value::Boolean(false)),
+            Err(FunctionError::TypeError {
+                expected: "Number".to_string(),
+                got: "Boolean".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_sqrt() {
+        assert_eq!(sqrt(&Value::Number(4.0)).unwrap(), Value::Number(2.0));
+        assert_eq!(sqrt(&Value::Number(2.25)).unwrap(), Value::Number(1.5));
+        assert_eq!(sqrt(&Value::Number(0.0)).unwrap(), Value::Number(0.0));
+        assert_eq!(sqrt(&Value::Number(1e-300)).unwrap(), Value::Number(1e-150));
+
+        // Integer input returns Number
+        assert_eq!(sqrt(&Value::Integer(9)).unwrap(), Value::Number(3.0));
+
+        // Decimal input returns Decimal
+        let result = sqrt(&dec("2.25")).unwrap();
+        assert!(matches!(result, Value::Decimal(_)));
+        assert_eq!(result, dec("1.5"));
+
+        // Irrational result still typed Decimal for Decimal input
+        match sqrt(&dec("2")).unwrap() {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                assert!((d.to_f64().unwrap() - std::f64::consts::SQRT_2).abs() < 1e-12);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+
+        // Infinity
+        assert_eq!(
+            sqrt(&Value::Number(f64::INFINITY)).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+
+        // Negative inputs are value errors in every representation
+        assert!(matches!(
+            sqrt(&Value::Number(-1.0)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            sqrt(&Value::Number(f64::NEG_INFINITY)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            sqrt(&Value::Integer(-4)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            sqrt(&dec("-0.01")),
+            Err(FunctionError::ValueError { .. })
+        ));
+
+        assert_type_errors_unary(sqrt);
+    }
+
+    #[test]
+    fn test_log() {
+        assert_eq!(log(&Value::Number(8.0)).unwrap(), Value::Number(3.0));
+        assert_eq!(log(&Value::Number(1.0)).unwrap(), Value::Number(0.0));
+        assert_eq!(log(&Value::Number(0.5)).unwrap(), Value::Number(-1.0));
+        assert_eq!(log(&Value::Integer(1024)).unwrap(), Value::Number(10.0));
+        assert_eq!(log(&dec("4")).unwrap(), dec("2"));
+        assert!(matches!(log(&dec("4")).unwrap(), Value::Decimal(_)));
+        assert_eq!(
+            log(&Value::Number(f64::INFINITY)).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+
+        for bad in [
+            Value::Number(0.0),
+            Value::Number(-1.0),
+            Value::Number(f64::NEG_INFINITY),
+            Value::Integer(0),
+            Value::Integer(-8),
+            dec("0"),
+            dec("-2"),
+        ] {
+            assert!(
+                matches!(log(&bad), Err(FunctionError::ValueError { .. })),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+
+        assert_type_errors_unary(log);
+    }
+
+    #[test]
+    fn test_log10() {
+        assert_eq!(log10(&Value::Number(1000.0)).unwrap(), Value::Number(3.0));
+        assert_eq!(log10(&Value::Number(1.0)).unwrap(), Value::Number(0.0));
+        assert_eq!(log10(&Value::Number(0.01)).unwrap(), Value::Number(-2.0));
+        assert_eq!(log10(&Value::Integer(100)).unwrap(), Value::Number(2.0));
+        assert_eq!(log10(&dec("10000")).unwrap(), dec("4"));
+        assert!(matches!(log10(&dec("10")).unwrap(), Value::Decimal(_)));
+        assert_eq!(
+            log10(&Value::Number(f64::INFINITY)).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+
+        for bad in [
+            Value::Number(0.0),
+            Value::Number(-10.0),
+            Value::Integer(0),
+            Value::Integer(-100),
+            dec("0"),
+            dec("-10"),
+        ] {
+            assert!(
+                matches!(log10(&bad), Err(FunctionError::ValueError { .. })),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+
+        assert_type_errors_unary(log10);
+    }
+
+    #[test]
+    fn test_ln() {
+        assert_eq!(ln(&Value::Number(1.0)).unwrap(), Value::Number(0.0));
+        assert_eq!(
+            ln(&Value::Number(std::f64::consts::E)).unwrap(),
+            Value::Number(1.0)
+        );
+        assert_eq!(ln(&Value::Integer(1)).unwrap(), Value::Number(0.0));
+        match ln(&Value::Number(0.5)).unwrap() {
+            Value::Number(n) => assert!((n + std::f64::consts::LN_2).abs() < 1e-15),
+            other => panic!("Expected Number, got {:?}", other),
+        }
+        match ln(&dec("10")).unwrap() {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                assert!((d.to_f64().unwrap() - std::f64::consts::LN_10).abs() < 1e-12);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+        assert_eq!(
+            ln(&Value::Number(f64::INFINITY)).unwrap(),
+            Value::Number(f64::INFINITY)
+        );
+
+        for bad in [
+            Value::Number(0.0),
+            Value::Number(-1.0),
+            Value::Integer(0),
+            Value::Integer(-1),
+            dec("0"),
+            dec("-1"),
+        ] {
+            assert!(
+                matches!(ln(&bad), Err(FunctionError::ValueError { .. })),
+                "expected ValueError for {:?}",
+                bad
+            );
+        }
+
+        assert_type_errors_unary(ln);
+    }
+
+    #[test]
+    fn test_array_max() {
+        let arr = Value::Array(vec![
+            Value::Number(3.0),
+            Value::Number(7.5),
+            Value::Number(-2.0),
+        ]);
+        assert_eq!(array_max(&arr).unwrap(), Value::Number(7.5));
+
+        // Single element
+        assert_eq!(
+            array_max(&Value::Array(vec![Value::Number(-4.0)])).unwrap(),
+            Value::Number(-4.0)
+        );
+
+        // All negative
+        let arr = Value::Array(vec![
+            Value::Number(-3.0),
+            Value::Number(-1.0),
+            Value::Number(-2.0),
+        ]);
+        assert_eq!(array_max(&arr).unwrap(), Value::Number(-1.0));
+
+        // Maximum in first position
+        let arr = Value::Array(vec![Value::Integer(9), Value::Integer(1)]);
+        assert_eq!(array_max(&arr).unwrap(), Value::Integer(9));
+
+        // Mixed representations: the winning element is returned unchanged
+        let arr = Value::Array(vec![Value::Number(1.5), Value::Integer(4), dec("2.5")]);
+        assert_eq!(array_max(&arr).unwrap(), Value::Integer(4));
+
+        // Decimal keeps its scale
+        let arr = Value::Array(vec![dec("1.10"), dec("2.50"), dec("0.99")]);
+        let result = array_max(&arr).unwrap();
+        assert!(matches!(result, Value::Decimal(_)));
+        assert_eq!(result.to_string(), "2.50");
+
+        // Infinity
+        let arr = Value::Array(vec![Value::Number(1.0), Value::Number(f64::INFINITY)]);
+        assert_eq!(array_max(&arr).unwrap(), Value::Number(f64::INFINITY));
+
+        // Empty array is an argument error
+        assert!(matches!(
+            array_max(&Value::Array(vec![])),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+
+        // Non-numeric element in first or later position
+        assert!(matches!(
+            array_max(&Value::Array(vec![Value::String("a".to_string())])),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            array_max(&Value::Array(vec![Value::Number(1.0), Value::Nil])),
+            Err(FunctionError::TypeError { .. })
+        ));
+
+        // Non-array argument
+        assert!(matches!(
+            array_max(&Value::Number(1.0)),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            array_max(&Value::String("abc".to_string())),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            array_max(&Value::Dictionary(HashMap::new())),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_array_min() {
+        let arr = Value::Array(vec![
+            Value::Number(3.0),
+            Value::Number(7.5),
+            Value::Number(-2.0),
+        ]);
+        assert_eq!(array_min(&arr).unwrap(), Value::Number(-2.0));
+
+        // Single element
+        assert_eq!(
+            array_min(&Value::Array(vec![Value::Number(4.0)])).unwrap(),
+            Value::Number(4.0)
+        );
+
+        // Minimum in first position
+        let arr = Value::Array(vec![Value::Integer(1), Value::Integer(9)]);
+        assert_eq!(array_min(&arr).unwrap(), Value::Integer(1));
+
+        // Mixed representations: the winning element is returned unchanged
+        let arr = Value::Array(vec![Value::Number(1.5), Value::Integer(4), dec("0.5")]);
+        assert_eq!(array_min(&arr).unwrap(), dec("0.5"));
+
+        // Decimal keeps its scale
+        let arr = Value::Array(vec![dec("1.10"), dec("2.50"), dec("0.90")]);
+        let result = array_min(&arr).unwrap();
+        assert!(matches!(result, Value::Decimal(_)));
+        assert_eq!(result.to_string(), "0.90");
+
+        // Negative infinity
+        let arr = Value::Array(vec![Value::Number(1.0), Value::Number(f64::NEG_INFINITY)]);
+        assert_eq!(array_min(&arr).unwrap(), Value::Number(f64::NEG_INFINITY));
+
+        // Empty array is an argument error
+        assert!(matches!(
+            array_min(&Value::Array(vec![])),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+
+        // Non-numeric element in first or later position
+        assert!(matches!(
+            array_min(&Value::Array(vec![Value::Boolean(true)])),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            array_min(&Value::Array(vec![
+                Value::Number(1.0),
+                Value::String("x".to_string())
+            ])),
+            Err(FunctionError::TypeError { .. })
+        ));
+
+        // Non-array argument
+        assert!(matches!(
+            array_min(&Value::Number(1.0)),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            array_min(&Value::Nil),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_round_decimal() {
+        // Decimal rounding is exact base-10
+        assert_eq!(
+            round(&dec("2.675"), &Value::Number(2.0)).unwrap(),
+            dec("2.68")
+        );
+        assert_eq!(
+            round(&dec("1.23456"), &Value::Integer(3)).unwrap(),
+            dec("1.235")
+        );
+        assert_eq!(
+            round(&dec("-1.23456"), &Value::Integer(2)).unwrap(),
+            dec("-1.23")
+        );
+        assert!(matches!(
+            round(&dec("1.23456"), &Value::Integer(2)).unwrap(),
+            Value::Decimal(_)
+        ));
+
+        // Digits may be given as a Decimal too
+        assert_eq!(round(&dec("9.87"), &dec("1")).unwrap(), dec("9.9"));
+
+        // Negative scales round to tens, hundreds
+        assert_eq!(
+            round(&dec("1234.5"), &Value::Integer(-2)).unwrap(),
+            dec("1200")
+        );
+        assert_eq!(
+            round(&dec("1260"), &Value::Integer(-2)).unwrap(),
+            dec("1300")
+        );
+
+        // Scale beyond 28 leaves the value unchanged
+        assert_eq!(
+            round(&dec("1.123456789"), &Value::Integer(25)).unwrap(),
+            dec("1.123456789")
+        );
+
+        // Overflow on the negative-scale path is a value error
+        assert!(matches!(
+            round(
+                &Value::Decimal(amoskeag_stdlib_operators::Decimal::MAX),
+                &Value::Integer(-1)
+            ),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_round_integer() {
+        // Non-negative digits leave integers untouched
+        assert_eq!(
+            round(&Value::Integer(1234), &Value::Integer(0)).unwrap(),
+            Value::Integer(1234)
+        );
+        assert_eq!(
+            round(&Value::Integer(-7), &Value::Number(3.0)).unwrap(),
+            Value::Integer(-7)
+        );
+
+        // Negative digits round to tens, hundreds
+        assert_eq!(
+            round(&Value::Integer(1234), &Value::Integer(-2)).unwrap(),
+            Value::Integer(1200)
+        );
+        assert_eq!(
+            round(&Value::Integer(1260), &Value::Integer(-2)).unwrap(),
+            Value::Integer(1300)
+        );
+        assert_eq!(
+            round(&Value::Integer(-1260), &Value::Integer(-1)).unwrap(),
+            Value::Integer(-1260)
+        );
+        assert_eq!(
+            round(&Value::Integer(40), &Value::Integer(-3)).unwrap(),
+            Value::Integer(0)
+        );
+
+        // Rounding past i64::MAX overflows
+        assert!(matches!(
+            round(&Value::Integer(i64::MAX), &Value::Integer(-1)),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_round_number_extremes() {
+        // Digits are clamped to [-20, 20]
+        assert_eq!(
+            round(&Value::Number(1.5), &Value::Number(100.0)).unwrap(),
+            Value::Number(1.5)
+        );
+        assert_eq!(
+            round(&Value::Number(123.0), &Value::Number(-100.0)).unwrap(),
+            Value::Number(0.0)
+        );
+
+        // Non-finite digits are argument errors
+        for digits in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                round(&Value::Number(1.5), &Value::Number(digits)),
+                Err(FunctionError::ArgumentError { .. })
+            ));
+        }
+
+        // Non-numeric digits
+        assert!(matches!(
+            round(&Value::Number(1.5), &Value::String("2".to_string())),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            round(&Value::Number(1.5), &Value::Nil),
+            Err(FunctionError::TypeError { .. })
+        ));
+
+        // Non-numeric value
+        assert_type_errors_unary(|v| round(v, &Value::Number(2.0)));
+    }
+
+    #[test]
+    fn test_irr_derivative_vanishes() {
+        // Cash flows so small the derivative falls below tolerance.
+        let cash_flows = Value::Array(vec![Value::Number(-1e-7), Value::Number(1e-7)]);
+        match irr(&cash_flows) {
+            Err(FunctionError::ArgumentError { message }) => {
+                assert!(message.contains("did not converge"), "{}", message)
+            }
+            other => panic!("Expected ArgumentError, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_irr_out_of_bounds() {
+        // True IRR is 99900%, beyond the upper bound.
+        let high = Value::Array(vec![Value::Number(-1.0), Value::Number(1000.0)]);
+        // True IRR is -99.9%, below the lower bound.
+        let low = Value::Array(vec![Value::Number(-1000.0), Value::Number(1.0)]);
+        for cash_flows in [high, low] {
+            match irr(&cash_flows) {
+                Err(FunctionError::ArgumentError { message }) => {
+                    assert!(message.contains("reasonable value"), "{}", message)
+                }
+                other => panic!("Expected ArgumentError, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_irr_no_real_root() {
+        // -10 + 21x - 11.03x^2 has no real root, so Newton never settles.
+        let cash_flows = Value::Array(vec![
+            Value::Number(-10.0),
+            Value::Number(21.0),
+            Value::Number(-11.03),
+        ]);
+        match irr(&cash_flows) {
+            Err(FunctionError::ArgumentError { message }) => {
+                assert!(message.contains("maximum iterations"), "{}", message)
+            }
+            other => panic!("Expected ArgumentError, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_irr_decimal_and_integer_inputs() {
+        // Integer cash flows return Number
+        let ints = Value::Array(vec![
+            Value::Integer(-100),
+            Value::Integer(0),
+            Value::Integer(121),
+        ]);
+        match irr(&ints).unwrap() {
+            Value::Number(r) => assert!((r - 0.1).abs() < 1e-6, "{}", r),
+            other => panic!("Expected Number, got {:?}", other),
+        }
+
+        // Any Decimal element makes the result Decimal
+        let decimals = Value::Array(vec![dec("-100"), Value::Integer(0), dec("121")]);
+        match irr(&decimals).unwrap() {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                assert!((d.to_f64().unwrap() - 0.1).abs() < 1e-6);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_rate_single_period() {
+        // nper = 1 has a closed form: r = -pmt / pv - 1
+        match rate(
+            &Value::Number(1.0),
+            &Value::Number(-110.0),
+            &Value::Number(100.0),
+        )
+        .unwrap()
+        {
+            Value::Number(r) => assert!((r - 0.1).abs() < 1e-12, "{}", r),
+            other => panic!("Expected Number, got {:?}", other),
+        }
+        // Decimal input yields a Decimal (computed in f64)
+        match rate(&Value::Integer(1), &dec("-110"), &dec("100")).unwrap() {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                assert!((d.to_f64().unwrap() - 0.1).abs() < 1e-12);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_rate_decimal_input() {
+        match rate(&Value::Integer(48), &dec("-200"), &dec("8000")).unwrap() {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                let r = d.to_f64().unwrap();
+                assert!(r > 0.0077 && r < 0.0078, "{}", r);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_rate_derivative_vanishes() {
+        // Payments so small the derivative falls below tolerance.
+        match rate(
+            &Value::Number(12.0),
+            &Value::Number(-1e-9),
+            &Value::Number(1e-9),
+        ) {
+            Err(FunctionError::ArgumentError { message }) => {
+                assert!(message.contains("did not converge"), "{}", message)
+            }
+            other => panic!("Expected ArgumentError, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_rate_out_of_bounds() {
+        for (n, p, v) in [(20.0, 1000.0, 800.0), (2.0, -1000.0, 1.0)] {
+            match rate(&Value::Number(n), &Value::Number(p), &Value::Number(v)) {
+                Err(FunctionError::ArgumentError { message }) => {
+                    assert!(message.contains("reasonable value"), "{}", message)
+                }
+                other => panic!("Expected ArgumentError, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_rate_exceeds_iterations() {
+        match rate(
+            &Value::Number(2.23),
+            &Value::Number(-248.0),
+            &Value::Number(552.0),
+        ) {
+            Err(FunctionError::ArgumentError { message }) => {
+                assert!(message.contains("maximum iterations"), "{}", message)
+            }
+            other => panic!("Expected ArgumentError, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_ipmt_invalid_type() {
+        for t in [2.0, 0.5, -1.0] {
+            assert!(matches!(
+                ipmt(
+                    &Value::Number(0.01),
+                    &Value::Number(1.0),
+                    &Value::Number(12.0),
+                    &Value::Number(1000.0),
+                    &Value::Number(t),
+                ),
+                Err(FunctionError::ArgumentError { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn test_ipmt_decimal_input() {
+        // Any Decimal argument makes the result Decimal
+        assert_eq!(
+            ipmt(
+                &dec("0.01"),
+                &Value::Integer(1),
+                &Value::Integer(12),
+                &dec("1000"),
+                &Value::Integer(0),
+            )
+            .unwrap(),
+            dec("-10")
+        );
+        match ipmt(
+            &dec("0.01"),
+            &Value::Integer(3),
+            &Value::Integer(12),
+            &dec("1000"),
+            &Value::Integer(0),
+        )
+        .unwrap()
+        {
+            Value::Decimal(d) => {
+                use amoskeag_stdlib_operators::ToPrimitive;
+                assert!((d.to_f64().unwrap() + 8.415139).abs() < 1e-5);
+            }
+            other => panic!("Expected Decimal, got {:?}", other),
+        }
+
+        // Zero rate with Decimal input is a Decimal zero
+        assert_eq!(
+            ipmt(
+                &dec("0"),
+                &Value::Integer(2),
+                &Value::Integer(12),
+                &dec("1000"),
+                &Value::Integer(0),
+            )
+            .unwrap(),
+            dec("0")
+        );
+    }
+
+    fn sym(s: &str) -> Value {
+        Value::Symbol(s.to_string())
+    }
+
+    #[test]
+    fn test_round_decimal_midpoint_matches_number() {
+        assert_eq!(round(&dec("2.5"), &Value::Integer(0)).unwrap(), dec("3"));
+        assert_eq!(round(&dec("-2.5"), &Value::Integer(0)).unwrap(), dec("-3"));
+        assert_eq!(
+            round(&dec("0.125"), &Value::Integer(2)).unwrap(),
+            dec("0.13")
+        );
+        assert_eq!(
+            round(&dec("1250"), &Value::Integer(-2)).unwrap(),
+            dec("1300")
+        );
+        assert_eq!(
+            round(&Value::Number(2.5), &Value::Integer(0)).unwrap(),
+            Value::Number(3.0)
+        );
+        assert_eq!(
+            round(&Value::Integer(1250), &Value::Integer(-2)).unwrap(),
+            Value::Integer(1300)
+        );
+    }
+
+    #[test]
+    fn test_round_with_mode() {
+        let zero = Value::Integer(0);
+        // (mode, input, expected) for Decimal; Number must agree.
+        let cases = [
+            ("half_up", "2.5", "3"),
+            ("half_up", "-2.5", "-3"),
+            ("half_even", "2.5", "2"),
+            ("half_even", "3.5", "4"),
+            ("half_even", "-2.5", "-2"),
+            ("half_down", "2.5", "2"),
+            ("half_down", "-2.5", "-2"),
+            ("half_down", "2.6", "3"),
+            ("up", "2.1", "3"),
+            ("up", "-2.1", "-3"),
+            ("down", "2.9", "2"),
+            ("down", "-2.9", "-2"),
+            ("ceiling", "2.1", "3"),
+            ("ceiling", "-2.9", "-2"),
+            ("floor", "2.9", "2"),
+            ("floor", "-2.1", "-3"),
+        ];
+        for (mode, input, expected) in cases {
+            assert_eq!(
+                round_with_mode(&dec(input), &zero, &sym(mode)).unwrap(),
+                dec(expected),
+                "{} {}d",
+                mode,
+                input
+            );
+            let n: f64 = input.parse().unwrap();
+            let e: f64 = expected.parse().unwrap();
+            assert_eq!(
+                round_with_mode(&Value::Number(n), &zero, &sym(mode)).unwrap(),
+                Value::Number(e),
+                "{} {}",
+                mode,
+                input
+            );
+        }
+
+        // Modes apply at a scale and at negative scales too.
+        assert_eq!(
+            round_with_mode(&dec("0.125"), &Value::Integer(2), &sym("half_even")).unwrap(),
+            dec("0.12")
+        );
+        assert_eq!(
+            round_with_mode(&dec("1250"), &Value::Integer(-2), &sym("half_even")).unwrap(),
+            dec("1200")
+        );
+        assert_eq!(
+            round_with_mode(&Value::Integer(1250), &Value::Integer(-2), &sym("down")).unwrap(),
+            Value::Integer(1200)
+        );
+
+        // A mode may also arrive as a string from input data.
+        assert_eq!(
+            round_with_mode(&dec("2.5"), &zero, &Value::String("half_even".into())).unwrap(),
+            dec("2")
+        );
+
+        assert!(matches!(
+            round_with_mode(&dec("2.5"), &zero, &sym("sideways")),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            round_with_mode(&dec("2.5"), &zero, &Value::Integer(1)),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_quantize() {
+        let two = Value::Integer(2);
+        // Pads to the requested scale, keeping trailing zeros.
+        let padded = quantize(&dec("1.5"), &two).unwrap();
+        assert_eq!(padded.to_string(), "1.50");
+        assert_eq!(
+            quantize(&Value::Integer(7), &two).unwrap().to_string(),
+            "7.00"
+        );
+        assert_eq!(
+            quantize(&dec("3"), &Value::Integer(0)).unwrap().to_string(),
+            "3"
+        );
+
+        // Rounds when there are more places, half away from zero by default.
+        assert_eq!(quantize(&dec("1.555"), &two).unwrap().to_string(), "1.56");
+        assert_eq!(quantize(&dec("-1.555"), &two).unwrap().to_string(), "-1.56");
+        assert_eq!(
+            quantize_with_mode(&dec("1.565"), &two, &sym("half_even"))
+                .unwrap()
+                .to_string(),
+            "1.56"
+        );
+        assert_eq!(
+            quantize_with_mode(&dec("1.569"), &two, &sym("down"))
+                .unwrap()
+                .to_string(),
+            "1.56"
+        );
+
+        // Places given as an integral Number or Decimal are fine.
+        assert_eq!(
+            quantize(&dec("1.5"), &Value::Number(2.0)).unwrap(),
+            dec("1.50")
+        );
+        assert_eq!(quantize(&dec("1.5"), &dec("2")).unwrap(), dec("1.50"));
+
+        // Refusals.
+        assert!(matches!(
+            quantize(&Value::Number(1.5), &two),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Number(2.5)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Integer(-1)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        assert!(matches!(
+            quantize(&dec("1.5"), &Value::Integer(29)),
+            Err(FunctionError::ArgumentError { .. })
+        ));
+        // Too many integer digits to also carry the requested places.
+        assert!(matches!(
+            quantize(
+                &Value::Decimal(amoskeag_stdlib_operators::Decimal::MAX),
+                &Value::Integer(1)
+            ),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_numeric() {
+        let (six, two) = (Value::Integer(6), Value::Integer(2));
+        assert_eq!(
+            numeric(&dec("1234.567"), &six, &two).unwrap().to_string(),
+            "1234.57"
+        );
+        assert_eq!(
+            numeric(&dec("-9999.99"), &six, &two).unwrap().to_string(),
+            "-9999.99"
+        );
+        assert_eq!(
+            numeric(&Value::Integer(5), &six, &two).unwrap().to_string(),
+            "5.00"
+        );
+
+        // Too many integer digits, including after rounding up.
+        assert!(matches!(
+            numeric(&dec("12345.67"), &six, &two),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            numeric(&dec("9999.995"), &six, &two),
+            Err(FunctionError::ValueError { .. })
+        ));
+        // ...which a truncating mode avoids.
+        assert_eq!(
+            numeric_with_mode(&dec("9999.995"), &six, &two, &sym("down")).unwrap(),
+            dec("9999.99")
+        );
+
+        // precision == scale admits only |x| < 1.
+        assert_eq!(
+            numeric(&dec("0.5"), &two, &two).unwrap().to_string(),
+            "0.50"
+        );
+        assert!(numeric(&dec("1"), &two, &two).is_err());
+
+        // The largest precision works.
+        assert!(numeric(&dec("1.5"), &Value::Integer(28), &two).is_ok());
+
+        // Argument checks.
+        for (p, s) in [(0, 0), (29, 2), (2, 3), (6, -1)] {
+            assert!(
+                matches!(
+                    numeric(&dec("1"), &Value::Integer(p), &Value::Integer(s)),
+                    Err(FunctionError::ArgumentError { .. })
+                ),
+                "NUMERIC({}, {})",
+                p,
+                s
+            );
+        }
+        assert!(matches!(
+            numeric(&Value::Number(1.0), &six, &two),
+            Err(FunctionError::TypeError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_scale() {
+        assert_eq!(scale(&dec("1.50")).unwrap(), Value::Integer(2));
+        assert_eq!(scale(&dec("100")).unwrap(), Value::Integer(0));
+        assert_eq!(scale(&Value::Integer(42)).unwrap(), Value::Integer(0));
+        assert!(matches!(
+            scale(&Value::Number(1.5)),
+            Err(FunctionError::TypeError { .. })
+        ));
+        assert!(matches!(
+            scale(&Value::String("1.5".into())),
+            Err(FunctionError::TypeError { .. })
+        ));
     }
 }

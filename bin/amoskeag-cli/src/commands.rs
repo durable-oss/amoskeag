@@ -278,4 +278,208 @@ mod tests {
         let result = run_file(path, None, &[], BackendType::Interpreter);
         assert!(result.is_err());
     }
+
+    fn temp_with(content: &str) -> NamedTempFile {
+        let mut temp = NamedTempFile::new().unwrap();
+        write!(temp, "{}", content).unwrap();
+        temp
+    }
+
+    #[test]
+    fn test_validate_file_path_error_messages() {
+        let err = validate_file_path("").unwrap_err().to_string();
+        assert_eq!(err, "File path cannot be empty");
+
+        let err = validate_file_path("/nonexistent/x.amos")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "File does not exist: /nonexistent/x.amos");
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_str().unwrap();
+        let err = validate_file_path(dir_path).unwrap_err().to_string();
+        assert_eq!(err, format!("Path is not a file: {}", dir_path));
+    }
+
+    #[test]
+    fn test_validate_file_size_message_and_boundary() {
+        let temp = temp_with("12345");
+        let path = temp.path().to_str().unwrap();
+        // Exactly at the limit is allowed.
+        assert!(validate_file_size(path, 5, "Source").is_ok());
+        let err = validate_file_size(path, 4, "Source")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "Source file too large: 5 bytes (max 4 bytes)");
+    }
+
+    #[test]
+    fn test_validate_file_size_missing_file() {
+        let err = validate_file_size("/nonexistent/x", 10, "Data")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Failed to read file metadata"));
+    }
+
+    #[test]
+    fn test_load_data_file_missing() {
+        let path = "/nonexistent/data.json".to_string();
+        assert!(load_data_file(Some(&path)).is_err());
+    }
+
+    #[test]
+    fn test_load_data_file_non_object() {
+        let temp = temp_with("[1, 2, 3]");
+        let path = temp.path().to_str().unwrap().to_string();
+        let err = load_data_file(Some(&path)).unwrap_err().to_string();
+        assert!(err.contains("must be a JSON object"), "{}", err);
+    }
+
+    #[test]
+    fn test_load_data_file_values() {
+        let temp = temp_with(r#"{"n": 3, "s": "x", "nested": {"a": true}}"#);
+        let path = temp.path().to_str().unwrap().to_string();
+        let data = load_data_file(Some(&path)).unwrap();
+        assert_eq!(data.len(), 3);
+        assert!(matches!(
+            data.get("n"),
+            Some(amoskeag::AmoskeagValue::Integer(3))
+        ));
+        assert!(matches!(
+            data.get("nested"),
+            Some(amoskeag::AmoskeagValue::Dictionary(_))
+        ));
+    }
+
+    #[test]
+    fn test_eval_string_success() {
+        assert!(eval_string("2 + 3", None, &[], BackendType::Interpreter).is_ok());
+    }
+
+    #[test]
+    fn test_eval_string_with_symbols() {
+        assert!(eval_string(":ok", None, &["ok"], BackendType::Interpreter).is_ok());
+        let err = eval_string(":ok", None, &[], BackendType::Interpreter).unwrap_err();
+        assert_eq!(err.to_string(), "Failed to compile program");
+    }
+
+    #[test]
+    fn test_eval_string_compile_error() {
+        let err = eval_string("1 +", None, &[], BackendType::Interpreter).unwrap_err();
+        assert_eq!(err.to_string(), "Failed to compile program");
+        assert!(format!("{:#}", err).contains("Parser error"));
+    }
+
+    #[test]
+    fn test_eval_string_evaluation_error() {
+        let err = eval_string("1 / 0", None, &[], BackendType::Interpreter).unwrap_err();
+        assert!(err.to_string().contains("Division by zero"), "{}", err);
+    }
+
+    #[test]
+    fn test_eval_string_with_data_file() {
+        let temp = temp_with(r#"{"user": {"age": 21}}"#);
+        let path = temp.path().to_str().unwrap().to_string();
+        assert!(eval_string(
+            "if user.age > 18 :adult else :minor end",
+            Some(&path),
+            &["adult", "minor"],
+            BackendType::Interpreter,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_eval_string_bad_data_file() {
+        let temp = temp_with("not json");
+        let path = temp.path().to_str().unwrap().to_string();
+        assert!(eval_string("1", Some(&path), &[], BackendType::Interpreter).is_err());
+        let missing = "/nonexistent/data.json".to_string();
+        assert!(eval_string("1", Some(&missing), &[], BackendType::Interpreter).is_err());
+    }
+
+    #[test]
+    fn test_run_file_success() {
+        let source = temp_with("let x = 2 in x * 21");
+        let path = source.path().to_str().unwrap();
+        assert!(run_file(path, None, &[], BackendType::Interpreter).is_ok());
+    }
+
+    #[test]
+    fn test_run_file_with_data_and_symbols() {
+        let source = temp_with("if order.total > 100 :review else :approve end");
+        let data = temp_with(r#"{"order": {"total": 150}}"#);
+        let data_path = data.path().to_str().unwrap().to_string();
+        assert!(run_file(
+            source.path().to_str().unwrap(),
+            Some(&data_path),
+            &["review", "approve"],
+            BackendType::Interpreter,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_run_file_whitespace_only_content() {
+        let source = temp_with("  \n\t\n");
+        let path = source.path().to_str().unwrap();
+        let err = run_file(path, None, &[], BackendType::Interpreter).unwrap_err();
+        assert_eq!(err.to_string(), format!("Source file is empty: {}", path));
+    }
+
+    #[test]
+    fn test_run_file_compile_error() {
+        let source = temp_with("frobnicate(1)");
+        let path = source.path().to_str().unwrap();
+        let err = run_file(path, None, &[], BackendType::Interpreter).unwrap_err();
+        assert_eq!(err.to_string(), "Failed to compile program");
+    }
+
+    #[test]
+    fn test_run_file_evaluation_error() {
+        let source = temp_with("missing_variable");
+        let path = source.path().to_str().unwrap();
+        let err = run_file(path, None, &[], BackendType::Interpreter).unwrap_err();
+        assert!(err.to_string().contains("not found"), "{}", err);
+    }
+
+    #[test]
+    fn test_run_file_bad_data_file() {
+        let source = temp_with("1");
+        let data = temp_with("{");
+        let data_path = data.path().to_str().unwrap().to_string();
+        assert!(run_file(
+            source.path().to_str().unwrap(),
+            Some(&data_path),
+            &[],
+            BackendType::Interpreter,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_run_file_source_too_large() {
+        let temp = NamedTempFile::new().unwrap();
+        // Sparse file one byte over the limit; no data is actually written.
+        temp.as_file().set_len(MAX_SOURCE_SIZE + 1).unwrap();
+        let path = temp.path().to_str().unwrap();
+        let err = run_file(path, None, &[], BackendType::Interpreter).unwrap_err();
+        assert!(
+            err.to_string().starts_with("Source file too large"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_run_file_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        assert!(run_file(path, None, &[], BackendType::Interpreter).is_err());
+    }
+
+    #[test]
+    fn test_print_usage_does_not_panic() {
+        print_usage();
+    }
 }

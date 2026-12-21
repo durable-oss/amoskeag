@@ -727,4 +727,358 @@ mod tests {
         let result = map(&arr, &Value::String("age".to_string())).unwrap();
         assert_eq!(result, Value::Array(vec![Value::Nil, Value::Number(25.0),]));
     }
+
+    fn s(v: &str) -> Value {
+        Value::String(v.to_string())
+    }
+
+    fn dec(v: &str) -> Value {
+        use std::str::FromStr;
+        Value::Decimal(amoskeag_stdlib_operators::Decimal::from_str(v).unwrap())
+    }
+
+    fn dict(pairs: &[(&str, Value)]) -> Value {
+        Value::Dictionary(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+
+    fn type_error(expected: &str, got: &str) -> Result<Value, FunctionError> {
+        Err(FunctionError::TypeError {
+            expected: expected.to_string(),
+            got: got.to_string(),
+        })
+    }
+
+    #[test]
+    fn test_size_edge_cases() {
+        assert_eq!(size(&s("")).unwrap(), Value::Integer(0));
+        assert_eq!(size(&Value::Array(vec![])).unwrap(), Value::Integer(0));
+        assert_eq!(
+            size(&dict(&[("a", Value::Nil), ("b", Value::Nil)])).unwrap(),
+            Value::Integer(2)
+        );
+        assert_eq!(
+            size(&Value::Number(1.0)),
+            type_error("String, Array, or Dictionary", "Number")
+        );
+        assert_eq!(
+            size(&Value::Nil),
+            type_error("String, Array, or Dictionary", "Nil")
+        );
+    }
+
+    #[test]
+    fn test_first_last_type_errors() {
+        assert_eq!(first(&s("abc")), type_error("Array", "String"));
+        assert_eq!(first(&Value::Nil), type_error("Array", "Nil"));
+        assert_eq!(last(&s("abc")), type_error("Array", "String"));
+        assert_eq!(last(&Value::Integer(1)), type_error("Array", "Integer"));
+    }
+
+    #[test]
+    fn test_contains_edge_cases() {
+        assert_eq!(
+            contains(&Value::Array(vec![]), &Value::Number(1.0)).unwrap(),
+            Value::Boolean(false)
+        );
+        assert_eq!(
+            contains(&Value::Array(vec![s("a"), Value::Nil]), &Value::Nil).unwrap(),
+            Value::Boolean(true)
+        );
+        // Empty substring is always contained
+        assert_eq!(contains(&s("abc"), &s("")).unwrap(), Value::Boolean(true));
+        assert_eq!(contains(&s(""), &s("a")).unwrap(), Value::Boolean(false));
+    }
+
+    #[test]
+    fn test_contains_type_errors() {
+        assert_eq!(
+            contains(&s("abc"), &Value::Number(1.0)),
+            type_error("String", "Number")
+        );
+        assert_eq!(
+            contains(&Value::Number(1.0), &Value::Number(1.0)),
+            type_error("Array or String", "Number")
+        );
+        assert_eq!(
+            contains(&dict(&[]), &s("a")),
+            type_error("Array or String", "Dictionary")
+        );
+    }
+
+    #[test]
+    fn test_sum_edge_cases() {
+        // Empty sums to Integer zero
+        assert_eq!(sum(&Value::Array(vec![])).unwrap(), Value::Integer(0));
+        // Single element is returned as-is
+        assert_eq!(
+            sum(&Value::Array(vec![Value::Number(2.5)])).unwrap(),
+            Value::Number(2.5)
+        );
+        // Integers stay exact
+        assert_eq!(
+            sum(&Value::Array(vec![Value::Integer(1), Value::Integer(2)])).unwrap(),
+            Value::Integer(3)
+        );
+        // Integer + Number promotes to Number
+        assert_eq!(
+            sum(&Value::Array(vec![Value::Integer(1), Value::Number(0.5)])).unwrap(),
+            Value::Number(1.5)
+        );
+        // Decimals sum exactly
+        let total = sum(&Value::Array(vec![
+            dec("0.10"),
+            dec("0.20"),
+            Value::Integer(1),
+        ]))
+        .unwrap();
+        assert!(matches!(total, Value::Decimal(_)));
+        assert_eq!(total, dec("1.30"));
+        // Negatives
+        assert_eq!(
+            sum(&Value::Array(vec![Value::Number(-1.0), Value::Number(1.0)])).unwrap(),
+            Value::Number(0.0)
+        );
+    }
+
+    #[test]
+    fn test_sum_errors() {
+        assert_eq!(sum(&s("abc")), type_error("Array", "String"));
+        assert_eq!(
+            sum(&Value::Array(vec![s("a"), Value::Number(1.0)])),
+            type_error("Array of Numbers", "Array containing String")
+        );
+        assert_eq!(
+            sum(&Value::Array(vec![Value::Number(1.0), Value::Nil])),
+            type_error("Array of Numbers", "Array containing Nil")
+        );
+        // Mixing Number and Decimal is refused
+        assert!(matches!(
+            sum(&Value::Array(vec![Value::Number(1.0), dec("1")])),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn test_avg_edge_cases() {
+        // Integer average promotes to Number rather than truncating
+        assert_eq!(
+            avg(&Value::Array(vec![Value::Integer(1), Value::Integer(2)])).unwrap(),
+            Value::Number(1.5)
+        );
+        // Decimal average stays exact
+        let result = avg(&Value::Array(vec![dec("1.00"), dec("2.00")])).unwrap();
+        assert!(matches!(result, Value::Decimal(_)));
+        assert_eq!(result, dec("1.5"));
+        // Single element
+        assert_eq!(
+            avg(&Value::Array(vec![Value::Number(-4.0)])).unwrap(),
+            Value::Number(-4.0)
+        );
+    }
+
+    #[test]
+    fn test_avg_errors() {
+        assert_eq!(avg(&Value::Nil), type_error("Array", "Nil"));
+        assert_eq!(
+            avg(&Value::Array(vec![Value::Number(1.0), s("x")])),
+            type_error("Array of Numbers", "Array containing String")
+        );
+        assert!(matches!(
+            avg(&Value::Array(vec![dec("1"), Value::Number(1.0)])),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+    }
+
+    #[test]
+    fn test_sort_edge_cases() {
+        assert_eq!(sort(&Value::Array(vec![])).unwrap(), Value::Array(vec![]));
+        // Mixed numeric representations sort by value
+        assert_eq!(
+            sort(&Value::Array(vec![
+                Value::Integer(3),
+                dec("1.5"),
+                Value::Number(-2.0)
+            ]))
+            .unwrap(),
+            Value::Array(vec![Value::Number(-2.0), dec("1.5"), Value::Integer(3)])
+        );
+        // Strings sort lexicographically (uppercase before lowercase)
+        assert_eq!(
+            sort(&Value::Array(vec![s("b"), s("a"), s("B")])).unwrap(),
+            Value::Array(vec![s("B"), s("a"), s("b")])
+        );
+    }
+
+    #[test]
+    fn test_sort_errors() {
+        assert!(matches!(
+            sort(&Value::Array(vec![Value::Number(1.0), s("a")])),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+        assert!(matches!(
+            sort(&Value::Array(vec![Value::Nil])),
+            Err(FunctionError::InvalidOperation { .. })
+        ));
+        assert_eq!(sort(&s("cba")), type_error("Array", "String"));
+    }
+
+    #[test]
+    fn test_dictionary_accessors_edge_cases() {
+        assert_eq!(keys(&dict(&[])).unwrap(), Value::Array(vec![]));
+        assert_eq!(values(&dict(&[])).unwrap(), Value::Array(vec![]));
+        assert_eq!(
+            values(&dict(&[("only", Value::Integer(1))])).unwrap(),
+            Value::Array(vec![Value::Integer(1)])
+        );
+        assert_eq!(
+            keys(&Value::Array(vec![])),
+            type_error("Dictionary", "Array")
+        );
+        assert_eq!(values(&s("x")), type_error("Dictionary", "String"));
+    }
+
+    #[test]
+    fn test_reverse_edge_cases() {
+        assert_eq!(
+            reverse(&Value::Array(vec![])).unwrap(),
+            Value::Array(vec![])
+        );
+        assert_eq!(reverse(&s("abc")), type_error("Array", "String"));
+    }
+
+    #[test]
+    fn test_at_edge_cases() {
+        let arr = Value::Array(vec![s("a"), s("b"), s("c")]);
+        // Integer and Decimal indices
+        assert_eq!(at(&arr, &Value::Integer(1)).unwrap(), s("b"));
+        assert_eq!(at(&arr, &dec("2")).unwrap(), s("c"));
+        // Negative indices
+        assert_eq!(at(&arr, &Value::Integer(-3)).unwrap(), s("a"));
+        assert_eq!(at(&arr, &Value::Integer(-4)).unwrap(), Value::Nil);
+        // Empty array
+        assert_eq!(
+            at(&Value::Array(vec![]), &Value::Integer(0)).unwrap(),
+            Value::Nil
+        );
+        assert_eq!(
+            at(&Value::Array(vec![]), &Value::Integer(-1)).unwrap(),
+            Value::Nil
+        );
+    }
+
+    #[test]
+    fn test_at_type_errors() {
+        let arr = Value::Array(vec![s("a")]);
+        assert_eq!(at(&arr, &s("0")), type_error("Number", "String"));
+        assert_eq!(at(&arr, &Value::Nil), type_error("Number", "Nil"));
+        assert_eq!(
+            at(&s("abc"), &Value::Integer(0)),
+            type_error("Array", "String")
+        );
+    }
+
+    #[test]
+    fn test_uniq_edge_cases() {
+        assert_eq!(
+            uniq(&Value::Array(vec![s("a"), s("a"), s("a")])).unwrap(),
+            Value::Array(vec![s("a")])
+        );
+        // First occurrence order is kept
+        assert_eq!(
+            uniq(&Value::Array(vec![
+                Value::Integer(2),
+                Value::Integer(1),
+                Value::Integer(2),
+                Value::Nil,
+                Value::Nil
+            ]))
+            .unwrap(),
+            Value::Array(vec![Value::Integer(2), Value::Integer(1), Value::Nil])
+        );
+        assert_eq!(uniq(&Value::Nil), type_error("Array", "Nil"));
+    }
+
+    #[test]
+    fn test_group_by_key_kinds() {
+        let arr = Value::Array(vec![
+            dict(&[("k", Value::Boolean(true)), ("id", Value::Integer(1))]),
+            dict(&[("k", Value::Boolean(false)), ("id", Value::Integer(2))]),
+            dict(&[("k", Value::Nil), ("id", Value::Integer(3))]),
+            dict(&[("k", Value::Integer(7)), ("id", Value::Integer(4))]),
+            dict(&[("k", Value::Boolean(true)), ("id", Value::Integer(5))]),
+            // Complex key values are skipped
+            dict(&[("k", Value::Array(vec![])), ("id", Value::Integer(6))]),
+            dict(&[("k", dict(&[])), ("id", Value::Integer(7))]),
+            // Missing key is skipped
+            dict(&[("id", Value::Integer(8))]),
+        ]);
+        let Value::Dictionary(groups) = group_by(&arr, &s("k")).unwrap() else {
+            panic!("Expected Dictionary");
+        };
+        let mut group_keys: Vec<&String> = groups.keys().collect();
+        group_keys.sort();
+        assert_eq!(group_keys, vec!["7", "false", "nil", "true"]);
+        let Value::Array(trues) = &groups["true"] else {
+            panic!("Expected Array");
+        };
+        assert_eq!(trues.len(), 2);
+        let Value::Array(nils) = &groups["nil"] else {
+            panic!("Expected Array");
+        };
+        assert_eq!(nils.len(), 1);
+    }
+
+    #[test]
+    fn test_group_by_empty() {
+        assert_eq!(
+            group_by(&Value::Array(vec![]), &s("k")).unwrap(),
+            Value::Dictionary(HashMap::new())
+        );
+    }
+
+    #[test]
+    fn test_group_by_errors() {
+        assert_eq!(
+            group_by(&Value::Array(vec![Value::Integer(1)]), &s("k")),
+            type_error("Array of Dictionaries", "Array containing Integer")
+        );
+        assert_eq!(
+            group_by(&Value::Array(vec![]), &Value::Integer(1)),
+            type_error("String", "Integer")
+        );
+        assert_eq!(
+            group_by(&dict(&[]), &s("k")),
+            type_error("Array", "Dictionary")
+        );
+    }
+
+    #[test]
+    fn test_map_edge_cases() {
+        assert_eq!(
+            map(&Value::Array(vec![]), &s("k")).unwrap(),
+            Value::Array(vec![])
+        );
+        assert_eq!(
+            map(&Value::Array(vec![dict(&[])]), &s("k")).unwrap(),
+            Value::Array(vec![Value::Nil])
+        );
+    }
+
+    #[test]
+    fn test_map_errors() {
+        assert_eq!(
+            map(&Value::Array(vec![dict(&[]), s("x")]), &s("k")),
+            type_error("Array of Dictionaries", "Array containing String")
+        );
+        assert_eq!(
+            map(&Value::Array(vec![]), &Value::Nil),
+            type_error("String", "Nil")
+        );
+        assert_eq!(map(&s("x"), &s("k")), type_error("Array", "String"));
+    }
 }

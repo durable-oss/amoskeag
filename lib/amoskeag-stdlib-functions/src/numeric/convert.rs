@@ -237,4 +237,161 @@ mod tests {
         assert!(number(&Value::Nil).is_err());
         assert!(integer(&Value::Array(vec![])).is_err());
     }
+
+    fn dec(s: &str) -> Value {
+        Value::Decimal(Decimal::from_str(s).unwrap())
+    }
+
+    fn non_convertible() -> Vec<Value> {
+        vec![
+            Value::Boolean(false),
+            Value::Nil,
+            Value::Array(vec![]),
+            Value::Dictionary(std::collections::HashMap::new()),
+            Value::Symbol("sym".to_string()),
+        ]
+    }
+
+    #[test]
+    fn decimal_identity_keeps_scale() {
+        let result = decimal(&dec("1.50")).unwrap();
+        assert_eq!(result.to_string(), "1.50");
+    }
+
+    #[test]
+    fn decimal_from_integer() {
+        assert_eq!(decimal(&Value::Integer(42)).unwrap(), dec("42"));
+        assert_eq!(
+            decimal(&Value::Integer(i64::MIN)).unwrap(),
+            Value::Decimal(Decimal::from(i64::MIN))
+        );
+    }
+
+    #[test]
+    fn decimal_from_negative_float() {
+        assert_eq!(decimal(&Value::Number(-2.5)).unwrap(), dec("-2.5"));
+    }
+
+    #[test]
+    fn decimal_rejects_negative_infinity_and_out_of_range() {
+        assert!(matches!(
+            decimal(&Value::Number(f64::NEG_INFINITY)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            decimal(&Value::Number(1e30)),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn decimal_from_string_trims_whitespace() {
+        assert_eq!(
+            decimal(&Value::String("  -3.25\n".to_string())).unwrap(),
+            dec("-3.25")
+        );
+        assert!(matches!(
+            decimal(&Value::String("".to_string())),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn decimal_type_errors() {
+        for v in non_convertible() {
+            assert!(matches!(decimal(&v), Err(FunctionError::TypeError { .. })));
+        }
+    }
+
+    #[test]
+    fn number_conversions() {
+        assert_eq!(number(&Value::Number(1.25)).unwrap(), Value::Number(1.25));
+        assert_eq!(number(&Value::Integer(-7)).unwrap(), Value::Number(-7.0));
+        assert_eq!(number(&dec("2.50")).unwrap(), Value::Number(2.5));
+        assert_eq!(
+            number(&Value::String(" 3.5 ".to_string())).unwrap(),
+            Value::Number(3.5)
+        );
+        assert_eq!(
+            number(&Value::String("1e3".to_string())).unwrap(),
+            Value::Number(1000.0)
+        );
+    }
+
+    #[test]
+    fn number_rejects_bad_strings() {
+        for s in ["abc", "", "inf", "-inf", "NaN", "1e400"] {
+            assert!(
+                matches!(
+                    number(&Value::String(s.to_string())),
+                    Err(FunctionError::ValueError { .. })
+                ),
+                "expected ValueError for {:?}",
+                s
+            );
+        }
+    }
+
+    #[test]
+    fn number_type_errors() {
+        for v in non_convertible() {
+            assert!(matches!(number(&v), Err(FunctionError::TypeError { .. })));
+        }
+    }
+
+    #[test]
+    fn integer_from_number_edges() {
+        assert_eq!(integer(&Value::Number(0.0)).unwrap(), Value::Integer(0));
+        assert_eq!(integer(&Value::Number(-0.5)).unwrap(), Value::Integer(0));
+        assert!(matches!(
+            integer(&Value::Number(-1e300)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            integer(&Value::Number(f64::INFINITY)),
+            Err(FunctionError::ValueError { .. })
+        ));
+        assert!(matches!(
+            integer(&Value::Number(f64::NEG_INFINITY)),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn integer_from_decimal_edges() {
+        assert_eq!(integer(&dec("-7.99")).unwrap(), Value::Integer(-7));
+        assert!(matches!(
+            integer(&dec("10000000000000000000000000000")),
+            Err(FunctionError::ValueError { .. })
+        ));
+    }
+
+    #[test]
+    fn integer_from_string() {
+        assert_eq!(
+            integer(&Value::String(" 42 ".to_string())).unwrap(),
+            Value::Integer(42)
+        );
+        assert_eq!(
+            integer(&Value::String("-9".to_string())).unwrap(),
+            Value::Integer(-9)
+        );
+        for s in ["4.2", "abc", "", "99999999999999999999"] {
+            assert!(
+                matches!(
+                    integer(&Value::String(s.to_string())),
+                    Err(FunctionError::ValueError { .. })
+                ),
+                "expected ValueError for {:?}",
+                s
+            );
+        }
+    }
+
+    #[test]
+    fn integer_type_errors() {
+        for v in non_convertible() {
+            assert!(matches!(integer(&v), Err(FunctionError::TypeError { .. })));
+        }
+    }
 }

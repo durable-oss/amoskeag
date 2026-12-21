@@ -150,4 +150,30 @@ mod tests {
         assert!(matches!(BackendType::from_str("jit"), Ok(BackendType::Jit)));
         assert_eq!(BackendType::Jit.name(), "jit");
     }
+
+    #[test]
+    fn test_backend_from_str_unknown_message() {
+        let err = BackendType::from_str("bogus").unwrap_err().to_string();
+        assert!(err.starts_with("Unknown backend: bogus."), "{}", err);
+        assert!(err.contains("Available backends: interpreter"));
+        let err = BackendType::from_str("").unwrap_err().to_string();
+        assert_eq!(err, "Backend name cannot be empty");
+    }
+
+    #[test]
+    fn test_evaluate_with_backend_interpreter() {
+        let program = amoskeag::compile("x + 1", &[]).unwrap();
+        let mut data = HashMap::new();
+        data.insert("x".to_string(), Value::Integer(41));
+        let result = evaluate_with_backend(&program, &data, &BackendType::Interpreter).unwrap();
+        assert_eq!(result, Value::Integer(42));
+    }
+
+    #[test]
+    fn test_evaluate_with_backend_error_message() {
+        let program = amoskeag::compile("1 % 0", &[]).unwrap();
+        let err = evaluate_with_backend(&program, &HashMap::new(), &BackendType::Interpreter)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Operator error: Division by zero");
+    }
 }

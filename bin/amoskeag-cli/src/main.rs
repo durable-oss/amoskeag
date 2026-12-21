@@ -212,4 +212,85 @@ mod tests {
         assert!(data.is_none());
         assert!(symbols.is_empty());
     }
+
+    #[test]
+    fn test_parse_run_eval_args_backend_after_positionals() {
+        let args = make_args(&[
+            "amoskeag",
+            "eval",
+            "1 + 1",
+            "data.json",
+            "-b",
+            "interp",
+            "sym",
+        ]);
+        let (source, data, symbols, backend) = parse_run_eval_args(&args).unwrap();
+        assert_eq!(source, Some("1 + 1"));
+        assert_eq!(data.map(|s| s.as_str()), Some("data.json"));
+        assert_eq!(symbols, vec!["sym"]);
+        assert_eq!(backend, BackendType::Interpreter);
+    }
+
+    #[test]
+    fn test_parse_run_eval_args_invalid_backend() {
+        let args = make_args(&["amoskeag", "run", "--backend", "bogus", "file.amos"]);
+        let err = parse_run_eval_args(&args).unwrap_err().to_string();
+        assert!(err.contains("Unknown backend: bogus"), "{}", err);
+    }
+
+    #[test]
+    fn test_parse_run_eval_args_unknown_short_option() {
+        let args = make_args(&["amoskeag", "run", "-x"]);
+        let err = parse_run_eval_args(&args).unwrap_err().to_string();
+        assert_eq!(err, "Unknown option: -x");
+    }
+
+    #[test]
+    fn test_parse_run_eval_args_short_backend_no_value() {
+        let args = make_args(&["amoskeag", "run", "file.amos", "-b"]);
+        let err = parse_run_eval_args(&args).unwrap_err().to_string();
+        assert_eq!(err, "--backend requires a value");
+    }
+
+    #[test]
+    fn test_handle_run_command_missing_source_after_options() {
+        let args = make_args(&["amoskeag", "run", "--backend", "interpreter"]);
+        let err = handle_run_command(&args).unwrap_err().to_string();
+        assert_eq!(err, "Missing source file");
+    }
+
+    #[test]
+    fn test_handle_eval_command_missing_source_after_options() {
+        let args = make_args(&["amoskeag", "eval", "-b", "interpreter"]);
+        let err = handle_eval_command(&args).unwrap_err().to_string();
+        assert_eq!(err, "Missing source expression");
+    }
+
+    #[test]
+    fn test_handle_eval_command_success_and_failure() {
+        assert!(handle_eval_command(&make_args(&["amoskeag", "eval", "2 + 3"])).is_ok());
+        assert!(handle_eval_command(&make_args(&["amoskeag", "eval", "1 / 0"])).is_err());
+        assert!(handle_eval_command(&make_args(&["amoskeag", "eval", "--nope", "1"])).is_err());
+    }
+
+    #[test]
+    fn test_handle_run_command_with_file() {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        write!(temp, "[1, 2, 3] | size").unwrap();
+        let path = temp.path().to_str().unwrap();
+        assert!(handle_run_command(&make_args(&["amoskeag", "run", path])).is_ok());
+        assert!(handle_run_command(&make_args(&["amoskeag", "run", "/nonexistent.amos"])).is_err());
+    }
+
+    #[test]
+    fn test_handle_repl_command_backend_errors() {
+        // These fail during argument parsing, before the REPL reads stdin.
+        let err = handle_repl_command(&make_args(&["amoskeag", "repl", "--backend"]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "--backend requires a value");
+        assert!(handle_repl_command(&make_args(&["amoskeag", "repl", "-b", "bogus"])).is_err());
+        assert!(handle_repl_command(&make_args(&["amoskeag", "repl", "-b", ""])).is_err());
+    }
 }

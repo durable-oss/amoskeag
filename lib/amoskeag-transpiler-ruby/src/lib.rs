@@ -123,6 +123,7 @@ impl RubyTranspiler {
         name: &str,
         args: &[Expr],
     ) -> Result<String, TranspileError> {
+        reject_unsupported_numeric(name, args.len())?;
         let mut arg_strs = Vec::new();
         for arg in args {
             arg_strs.push(self.transpile_expr(arg)?);
@@ -284,6 +285,24 @@ pub fn transpile_to_ruby(source: &str) -> Result<String, Box<dyn std::error::Err
     let expr = amoskeag_parser::parse(source)?;
     let mut transpiler = RubyTranspiler::new();
     Ok(transpiler.transpile(&expr)?)
+}
+
+/// Reject the fixed-point functions this backend cannot emit yet.
+///
+/// The interpreter supports `quantize`, `numeric`, `scale` and a rounding
+/// mode on `round`. Emitting them as ordinary calls would either reference a
+/// function that does not exist in the target or silently drop the mode, so
+/// refuse them until the Ruby runtime has equivalents.
+fn reject_unsupported_numeric(name: &str, arg_count: usize) -> Result<(), TranspileError> {
+    let what = match (name, arg_count) {
+        ("quantize" | "numeric" | "scale", _) => format!("{}()", name),
+        ("round", 3) => "round() with a rounding mode".to_string(),
+        _ => return Ok(()),
+    };
+    Err(TranspileError::UnsupportedExpression(format!(
+        "{} is not yet supported by the Ruby transpiler",
+        what
+    )))
 }
 
 #[cfg(test)]
@@ -504,5 +523,287 @@ mod tests {
             transpiler.transpile(&expr).unwrap(),
             "select(items, is_active)"
         );
+    }
+
+    fn rb(source: &str) -> String {
+        let expr = parse(source).unwrap();
+        RubyTranspiler::new().transpile(&expr).unwrap()
+    }
+
+    fn rb_ast(expr: &Expr) -> String {
+        RubyTranspiler::new().transpile(expr).unwrap()
+    }
+
+    #[test]
+    fn test_transpile_number_ast() {
+        assert_eq!(rb_ast(&Expr::Number(2.5)), "2.5");
+        assert_eq!(rb_ast(&Expr::Number(-0.25)), "-0.25");
+        assert_eq!(rb_ast(&Expr::Integer(-3)), "-3");
+    }
+
+    #[test]
+    fn test_transpile_decimal() {
+        assert_eq!(rb("1.50d"), "BigDecimal(\"1.50\")");
+        assert_eq!(rb("1.50d + 2"), "BigDecimal(\"1.50\") + 2");
+        assert_eq!(rb("-1.50d"), "-BigDecimal(\"1.50\")");
+    }
+
+    #[test]
+    fn test_transpile_string_escaping() {
+        assert_eq!(rb(r#""a\"b\\c\nd\te\rf""#), r#""a\"b\\c\nd\te\rf""#);
+    }
+
+    #[test]
+    fn test_transpile_string_single_quoted_source() {
+        assert_eq!(rb(r#"'say "hi"'"#), r#""say \"hi\"""#);
+    }
+
+    #[test]
+    fn test_transpile_string_unicode_passthrough() {
+        assert_eq!(rb("\"héllo ☃ 😀\""), "\"héllo ☃ 😀\"");
+    }
+
+    #[test]
+    fn test_transpile_symbols() {
+        assert_eq!(rb(":approve"), ":approve");
+        assert_eq!(rb("[:a, :b_c]"), "[:a, :b_c]");
+    }
+
+    #[test]
+    fn test_transpile_arrays() {
+        assert_eq!(rb("[]"), "[]");
+        assert_eq!(
+            rb("[1, [2, 3], {a: 1}, \"s\"]"),
+            "[1, [2, 3], {a: 1}, \"s\"]"
+        );
+    }
+
+    #[test]
+    fn test_transpile_dictionaries() {
+        assert_eq!(rb("{}"), "{}");
+        assert_eq!(
+            rb(r#"{a_b: 1, "my-key": 2, "$x": 3, "é": 4}"#),
+            r#"{a_b: 1, "my-key": 2, "$x": 3, é: 4}"#
+        );
+        assert_eq!(rb("{outer: {inner: [1]}}"), "{outer: {inner: [1]}}");
+    }
+
+    #[test]
+    fn test_transpile_nested_variable() {
+        assert_eq!(rb("a.b.c"), "a.b.c");
+    }
+
+    #[test]
+    fn test_transpile_binary_operators_exact() {
+        let cases = [
+            ("1 + 2", "1 + 2"),
+            ("1 - 2", "1 - 2"),
+            ("1 * 2", "1 * 2"),
+            ("1 / 2", "1 / 2"),
+            ("1 % 2", "1 % 2"),
+            ("1 ^ 2", "1 ** 2"),
+            ("1 == 2", "1 == 2"),
+            ("1 != 2", "1 != 2"),
+            ("1 < 2", "1 < 2"),
+            ("1 > 2", "1 > 2"),
+            ("1 <= 2", "1 <= 2"),
+            ("1 >= 2", "1 >= 2"),
+            ("true and false", "true && false"),
+            ("true or false", "true || false"),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(rb(source), expected, "source: {}", source);
+        }
+    }
+
+    #[test]
+    fn test_transpile_binary_parenthesization() {
+        assert_eq!(rb("1 - 2 * 3 / 4 % 5"), "(1) - (((2 * 3) / (4)) % (5))");
+        assert_eq!(rb("(1 + 2) * 3"), "(1 + 2) * (3)");
+        assert_eq!(rb("1 + 2 + 3"), "(1 + 2) + (3)");
+        assert_eq!(rb("a == b and c"), "(a == b) && (c)");
+        assert_eq!(rb("-x ^ 2"), "(-x) ** (2)");
+        assert_eq!(rb("(not a) or b"), "(!a) || (b)");
+        assert_eq!(
+            rb("(let x = 1 in x) + 1"),
+            "(lambda { |x| x }.call(1)) + (1)"
+        );
+        assert_eq!(rb("1 + (if a then 2 else 3 end)"), "(1) + (a ? 2 : 3)");
+        // Function calls and literals on both sides need no parentheses.
+        assert_eq!(rb("size(xs) > 0"), "size(xs) > 0");
+    }
+
+    #[test]
+    fn test_transpile_unary_parenthesization() {
+        assert_eq!(rb("-x"), "-x");
+        assert_eq!(rb("-(-5)"), "-(-5)");
+        assert_eq!(rb("-(1 + 2)"), "-(1 + 2)");
+        assert_eq!(rb("-f(x)"), "-(f(x))");
+        assert_eq!(rb("not not a"), "!(!a)");
+        assert_eq!(rb("not (1 < 2)"), "!(1 < 2)");
+        assert_eq!(rb("not a.b"), "!a.b");
+        assert_eq!(rb("not nil"), "!nil");
+        assert_eq!(rb("not :ok"), "!:ok");
+        assert_eq!(rb("not \"s\""), "!\"s\"");
+        assert_eq!(rb("not 1.5"), "!1.5");
+        assert_eq!(rb("not 1.50d"), "!BigDecimal(\"1.50\")");
+        assert_eq!(rb("not [1]"), "!([1])");
+        assert_eq!(rb("not (if a then b else c end)"), "!(a ? b : c)");
+    }
+
+    #[test]
+    fn test_transpile_nested_if_in_else_branch() {
+        assert_eq!(
+            rb("if a then 1 else if b then 2 else 3 end end"),
+            "a ? 1 : b ? 2 : 3"
+        );
+    }
+
+    #[test]
+    fn test_transpile_if_in_positions() {
+        assert_eq!(rb("f(if a then 1 else 2 end)"), "f(a ? 1 : 2)");
+        assert_eq!(
+            rb("[if a then 1 else 2 end, let x = 1 in x]"),
+            "[a ? 1 : 2, lambda { |x| x }.call(1)]"
+        );
+        assert_eq!(
+            rb("let x = if a then 1 else 2 end in x"),
+            "lambda { |x| x }.call(a ? 1 : 2)"
+        );
+        assert_eq!(rb("if a then {k: 1} else [2] end"), "a ? {k: 1} : [2]");
+    }
+
+    #[test]
+    fn test_transpile_let_with_if_body() {
+        assert_eq!(
+            rb("let x = 1 in let y = x + 1 in if y > 1 then y else x end"),
+            "lambda { |x| lambda { |y| y > 1 ? y : x }.call(x + 1) }.call(1)"
+        );
+    }
+
+    #[test]
+    fn test_transpile_function_name_mapping() {
+        let identity = [
+            "upcase", "downcase", "truncate", "length", "size", "concat", "join", "split", "map",
+            "reduce", "sum", "min", "max", "abs", "round", "floor", "ceil",
+        ];
+        for name in identity {
+            assert_eq!(
+                rb(&format!("{}(x, 1)", name)),
+                format!("{}(x, 1)", name),
+                "function: {}",
+                name
+            );
+        }
+        assert_eq!(rb("filter(xs, f)"), "select(xs, f)");
+    }
+
+    #[test]
+    fn test_transpile_unknown_function_passthrough() {
+        assert_eq!(rb("mystery(1, \"a\")"), "mystery(1, \"a\")");
+        assert_eq!(rb("\"x\" | mystery(1)"), "mystery(\"x\", 1)");
+    }
+
+    #[test]
+    fn test_transpile_zero_arg_function_call() {
+        assert_eq!(rb("now()"), "now()");
+    }
+
+    #[test]
+    fn test_transpile_pipe_ast_invalid() {
+        let expr = Expr::Pipe {
+            left: Box::new(Expr::Integer(1)),
+            right: Box::new(Expr::Variable(vec!["upcase".to_string()])),
+        };
+        let err = RubyTranspiler::new().transpile(&expr).unwrap_err();
+        assert!(matches!(err, TranspileError::InvalidPipe));
+        assert_eq!(err.to_string(), "Invalid pipe expression");
+    }
+
+    #[test]
+    fn test_transpile_nested_error_propagates() {
+        let pipe = Expr::Pipe {
+            left: Box::new(Expr::Integer(1)),
+            right: Box::new(Expr::Variable(vec!["upcase".to_string()])),
+        };
+        let wrappers = [
+            Expr::Array(vec![pipe.clone()]),
+            Expr::Dictionary(vec![("a".to_string(), pipe.clone())]),
+            Expr::FunctionCall {
+                name: "upcase".to_string(),
+                args: vec![pipe.clone()],
+            },
+            Expr::Let {
+                name: "x".to_string(),
+                value: Box::new(pipe.clone()),
+                body: Box::new(Expr::Nil),
+            },
+            Expr::Let {
+                name: "x".to_string(),
+                value: Box::new(Expr::Nil),
+                body: Box::new(pipe.clone()),
+            },
+            Expr::If {
+                condition: Box::new(Expr::Nil),
+                then_branch: Box::new(Expr::Nil),
+                else_branch: Box::new(pipe.clone()),
+            },
+            Expr::Binary {
+                op: BinaryOp::Add,
+                left: Box::new(pipe.clone()),
+                right: Box::new(Expr::Integer(1)),
+            },
+            Expr::Unary {
+                op: UnaryOp::Negate,
+                operand: Box::new(pipe),
+            },
+        ];
+        for expr in wrappers {
+            assert!(matches!(
+                RubyTranspiler::new().transpile(&expr),
+                Err(TranspileError::InvalidPipe)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_transpile_error_display() {
+        let err = TranspileError::UnsupportedExpression("x".to_string());
+        assert_eq!(err.to_string(), "Unsupported expression type: x");
+    }
+
+    #[test]
+    fn test_transpile_to_ruby() {
+        assert_eq!(transpile_to_ruby("x | upcase").unwrap(), "upcase(x)");
+        assert_eq!(
+            transpile_to_ruby("if a then :yes else :no end").unwrap(),
+            "a ? :yes : :no"
+        );
+    }
+
+    #[test]
+    fn test_transpile_to_ruby_parse_error() {
+        assert!(transpile_to_ruby("1 +").is_err());
+    }
+
+    #[test]
+    fn test_transpile_fixed_point_functions_unsupported() {
+        for source in [
+            "quantize(1.5d, 2)",
+            "numeric(1.5d, 6, 2)",
+            "scale(1.5d)",
+            "round(2.5d, 0, :half_even)",
+        ] {
+            match RubyTranspiler::new().transpile(&parse(source).unwrap()) {
+                Err(TranspileError::UnsupportedExpression(msg)) => {
+                    assert!(
+                        msg.contains("not yet supported by the Ruby transpiler"),
+                        "{}",
+                        msg
+                    )
+                }
+                other => panic!("expected UnsupportedExpression, got {:?}", other),
+            }
+        }
     }
 }
